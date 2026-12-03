@@ -17,6 +17,14 @@ def export_price(data, scenario, t):
     return data.grid_export_price_per_mwh[t] * scenario.price_multiplier[t]
 
 
+def import_availability(data, scenario, t):
+    return scenario.grid_import_availability[t] if scenario.grid_import_availability else data.grid_import_availability[t]
+
+
+def export_availability(data, scenario, t):
+    return scenario.grid_export_availability[t] if scenario.grid_export_availability else data.grid_export_availability[t]
+
+
 def natural_inflow(scenario, storage_id, t, first_storage_id):
     if storage_id in scenario.natural_inflow_mwh_by_storage:
         return scenario.natural_inflow_mwh_by_storage[storage_id][t]
@@ -35,9 +43,9 @@ def add_energy_balance_constraints(model, data, scenarios) -> None:
     model.energy_balance = Constraint(model.SCENARIOS, model.PERIODS, rule=balance)
     model.renewable_curtailment_limit = Constraint(model.SCENARIOS, model.PERIODS, rule=lambda m, s, t: m.renewable_curtailment_mwh[s, t] <= renewable(data, scenarios[s], t))
     if data.grid_import_capacity_mw is not None:
-        model.grid_import_limit = Constraint(model.SCENARIOS, model.PERIODS, rule=lambda m, s, t: m.grid_import_mwh[s, t] <= data.grid_import_capacity_mw * hours)
+        model.grid_import_limit = Constraint(model.SCENARIOS, model.PERIODS, rule=lambda m, s, t: m.grid_import_mwh[s, t] <= data.grid_import_capacity_mw * import_availability(data, scenarios[s], t) * hours)
     if data.grid_export_capacity_mw is not None:
-        model.grid_export_limit = Constraint(model.SCENARIOS, model.PERIODS, rule=lambda m, s, t: m.grid_export_mwh[s, t] <= data.grid_export_capacity_mw * hours)
+        model.grid_export_limit = Constraint(model.SCENARIOS, model.PERIODS, rule=lambda m, s, t: m.grid_export_mwh[s, t] <= data.grid_export_capacity_mw * export_availability(data, scenarios[s], t) * hours)
 
 
 def add_storage_constraints(model, data, scenarios) -> None:

@@ -73,6 +73,32 @@ def test_grid_export_capacity_forces_renewable_curtailment():
     assert result.diagnostics["solution_validated"] is True
 
 
+def test_time_varying_grid_availability_derates_import_capacity():
+    source = project(prices=(100, 100), demand=(10, 10))
+    source.grid_import_capacity_mw = 10
+    source.grid_import_availability = [.5, 0]
+
+    result = solve(source)
+
+    assert [period.grid_import_mwh for period in result.periods] == pytest.approx([5, 0])
+    assert [period.grid_import_availability for period in result.periods] == pytest.approx([.5, 0])
+    assert result.total_unserved_mwh == pytest.approx(15)
+    assert result.diagnostics["grid_import_outage_periods"] == 1
+    assert result.diagnostics["solution_validated"] is True
+
+
+def test_grid_availability_requires_capacity_and_values_between_zero_and_one():
+    payload = project().model_dump(mode="json")
+    payload["grid_import_availability"] = [1, 0]
+    with pytest.raises(ValueError, match="requires grid_import_capacity_mw"):
+        EnergyProject.model_validate(payload)
+
+    payload["grid_import_capacity_mw"] = 10
+    payload["grid_import_availability"] = [1, 1.1]
+    with pytest.raises(ValueError, match="cannot exceed one"):
+        EnergyProject.model_validate(payload)
+
+
 def test_multiple_storage_units_have_independent_dispatch_and_states():
     source = project(prices=(10, 100), demand=(20, 20))
     source.storages.append(StorageAsset(
@@ -183,6 +209,22 @@ def test_stochastic_model_enforces_grid_capacity_in_every_scenario():
     assert result.diagnostics["solution_validated"] is True
 
 
+def test_stochastic_scenario_can_override_grid_availability():
+    source = stochastic_project()
+    source.grid_import_capacity_mw = 10
+    source.scenarios[0].grid_import_availability = [1, 1]
+    source.scenarios[1].grid_import_availability = [1, 0]
+
+    result = solve_stochastic(source, commitment_periods=1)
+
+    performance = {item.scenario_id: item for item in result.scenario_performance}
+    assert performance["normal"].total_unserved_mwh == pytest.approx(0)
+    assert performance["peak"].total_unserved_mwh == pytest.approx(15)
+    assert performance["peak"].grid_import_outage_periods == 1
+    assert result.diagnostics["grid_import_outage_scenario_periods"] == 1
+    assert result.diagnostics["solution_validated"] is True
+
+
 def test_stochastic_portfolio_supports_asset_specific_inflows_and_commitments():
     source = stochastic_project()
     source.storages.append(StorageAsset(
@@ -234,10 +276,16 @@ def test_rolling_horizon_updates_each_storage_state():
 
 def test_rolling_horizon_slices_forecasts_and_updates_state():
     source = stochastic_project()
+    source.grid_import_capacity_mw = 10
+    source.grid_import_availability = [1, .5]
+    source.scenarios[1].grid_import_availability = [1, 0]
     rolling = prepare_rolling_project(source, EnergyOptimizationRequest(mode=EnergyPlanningMode.stochastic, current_period=1, current_energy_mwh=6, lookahead_periods=1))
     assert rolling.number_of_periods == 1
     assert rolling.storage.initial_energy_mwh == 6
     assert rolling.demand_mwh == [10]
+    assert rolling.grid_import_availability == [.5]
+    assert rolling.scenarios[0].grid_import_availability == []
+    assert rolling.scenarios[1].grid_import_availability == [0]
     assert rolling.scenarios[1].demand_multiplier == [1.5]
 
 
@@ -322,6 +370,25 @@ def test_simulation_enforces_grid_outage_and_prices_unserved_energy():
     assert policy.total_unserved_mwh == pytest.approx(10)
     assert policy.costs.shortage == pytest.approx(100000)
     assert policy.costs.total == pytest.approx(step.period_cost)
+
+
+def test_simulation_applies_realized_scenario_outage_profile():
+    source = stochastic_project()
+    source.grid_import_capacity_mw = 10
+    source.scenarios[0].grid_import_availability = [0, 1]
+    source.storages[0].initial_energy_mwh = 0
+
+    result = simulate(source, EnergySimulationRequest(
+        policies=[EnergyPlanningMode.deterministic],
+        realized_scenario_id="normal",
+        horizon_periods=1,
+        lookahead_periods=1,
+    ))
+
+    step = result.policy_results[0].steps[0]
+    assert step.realized_grid_import_availability == pytest.approx(0)
+    assert step.grid_import_mwh == pytest.approx(0)
+    assert step.unserved_energy_mwh == pytest.approx(10)
 
 
 def test_simulation_clips_discharge_when_realized_surplus_cannot_be_exported():

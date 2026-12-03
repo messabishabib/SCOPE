@@ -10,7 +10,7 @@ This document is the mathematical contract for the first energy module. Code nam
 - Linear charging and discharging efficiencies.
 - Charging and discharging are mutually exclusive.
 - Grid export price cannot exceed grid import price in this version.
-- Grid import and export capacities are optional fixed connection ratings; omitted capacities preserve unlimited exchange.
+- Grid import and export capacities are optional connection ratings with base and scenario-specific availability profiles; omitted capacities preserve unlimited exchange.
 - Every asset has independent energy bounds, power limits, efficiencies, variable costs, initial state, and terminal requirement.
 - The deterministic model has no natural inflow; asset-specific scenario inflows are represented in the stochastic model and simulation.
 - Reserves and ramping are future extensions.
@@ -25,7 +25,7 @@ All physical storage variables and constraints below are applied for every `a âˆ
 
 ## Input parameters
 
-`grid_import_capacity_mw` and `grid_export_capacity_mw` are optional fixed connection ratings in MW. A `null` value means unlimited exchange for backward compatibility.
+`grid_import_capacity_mw` and `grid_export_capacity_mw` are optional connection ratings in MW. `grid_import_availability[t]` and `grid_export_availability[t]` are factors between zero and one. A scenario may override either base profile; an empty scenario profile inherits the base. A `null` capacity means unlimited exchange for backward compatibility and requires its base availability to remain one.
 
 | Mathematical name | Code field | Unit | Meaning |
 |---|---|---|---|
@@ -123,18 +123,18 @@ Implemented as `model.renewable_curtailment_limit`.
 
 ### Grid connection limits
 
-When a capacity is configured, grid exchange is bounded by the connection rating multiplied by interval duration:
+When a capacity is configured, grid exchange is bounded by its rating, interval availability, and interval duration:
 
 ```text
-grid_import_mwh[t] <= grid_import_capacity_mw * interval_hours
-grid_export_mwh[t] <= grid_export_capacity_mw * interval_hours
+grid_import_mwh[t] <= grid_import_capacity_mw * grid_import_availability[t] * interval_hours
+grid_export_mwh[t] <= grid_export_capacity_mw * grid_export_availability[t] * interval_hours
 ```
 
-Implemented as `model.grid_import_limit` and `model.grid_export_limit` in both deterministic and stochastic formulations. Setting a capacity to zero represents a complete fixed outage; omitting it preserves backward-compatible unlimited exchange.
+Implemented as `model.grid_import_limit` and `model.grid_export_limit` in both deterministic and stochastic formulations. Availability zero represents a complete outage and a value between zero and one represents a derating. Stochastic scenarios may carry different outage paths. Rolling-horizon preparation slices both base and scenario profiles to the active look-ahead window.
 
 ## Solution validation
 
-`optimization/validation.py` independently recomputes energy balances, storage transitions, simultaneous operation, terminal compliance, and grid-capacity violations from the returned values. Diagnostics also report binding periods and maximum connection utilization. A result is exposed as validated only when all residuals are within tolerance.
+`optimization/validation.py` independently recomputes energy balances, storage transitions, simultaneous operation, terminal compliance, and availability-adjusted grid-capacity violations from the returned values. Diagnostics also report binding periods, outage periods, and maximum connection utilization. A result is exposed as validated only when all residuals are within tolerance.
 
 ## Scenario-based extension
 
@@ -210,5 +210,5 @@ import price * grid import - export price * grid export
 + variable charge cost + variable discharge cost + spill penalty * spilled inflow
 ```
 
-Remaining stored energy is valued at the simulation boundary. This prevents a policy from appearing artificially cheap simply because it empties the reservoir before the evaluation ends. When import capacity is exhausted, the residual deficit is recorded and priced as unserved energy. When export capacity binds, renewable energy is curtailed first; any remaining surplus caused by a planned discharge is resolved by clipping that discharge and retaining the energy in storage, subject to its physical bounds.
+Remaining stored energy is valued at the simulation boundary. This prevents a policy from appearing artificially cheap simply because it empties the reservoir before the evaluation ends. The selected realized scenario supplies the operational availability path, falling back to the base profile when it has no override. When availability-adjusted import capacity is exhausted, the residual deficit is recorded and priced as unserved energy. When export capacity binds, renewable energy is curtailed first; any remaining surplus caused by a planned discharge is resolved by clipping that discharge and retaining the energy in storage, subject to its physical bounds.
 

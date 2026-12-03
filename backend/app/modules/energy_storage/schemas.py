@@ -45,6 +45,8 @@ class EnergyScenario(BaseModel):
     demand_multiplier: list[float]
     renewable_multiplier: list[float]
     price_multiplier: list[float]
+    grid_import_availability: list[float] = Field(default_factory=list)
+    grid_export_availability: list[float] = Field(default_factory=list)
     natural_inflow_mwh: list[float] = Field(default_factory=list)
     natural_inflow_mwh_by_storage: dict[str, list[float]] = Field(default_factory=dict)
 
@@ -62,6 +64,8 @@ class EnergyProjectCreate(BaseModel):
     grid_export_price_per_mwh: list[float]
     grid_import_capacity_mw: float | None = Field(default=None, ge=0)
     grid_export_capacity_mw: float | None = Field(default=None, ge=0)
+    grid_import_availability: list[float] = Field(default_factory=list)
+    grid_export_availability: list[float] = Field(default_factory=list)
     shortage_penalty_per_mwh: float = Field(gt=0, default=10000)
     spill_penalty_per_mwh: float = Field(ge=0, default=0.01)
     terminal_energy_value_per_mwh: float = Field(ge=0, default=0)
@@ -82,17 +86,30 @@ class EnergyProjectCreate(BaseModel):
 
     @model_validator(mode="after")
     def validate_series(self):
+        if not self.grid_import_availability:
+            self.grid_import_availability = [1.0] * self.number_of_periods
+        if not self.grid_export_availability:
+            self.grid_export_availability = [1.0] * self.number_of_periods
         series = {
             "demand": self.demand_mwh,
             "renewable generation": self.renewable_generation_mwh,
             "grid import price": self.grid_import_price_per_mwh,
             "grid export price": self.grid_export_price_per_mwh,
+            "grid import availability": self.grid_import_availability,
+            "grid export availability": self.grid_export_availability,
         }
         for name, values in series.items():
             if len(values) != self.number_of_periods:
                 raise ValueError(f"{name} series must match number_of_periods")
             if any(v < 0 for v in values):
                 raise ValueError(f"{name} values cannot be negative")
+        for name, values in (("grid import availability", self.grid_import_availability), ("grid export availability", self.grid_export_availability)):
+            if any(v > 1 for v in values):
+                raise ValueError(f"{name} values cannot exceed one")
+        if self.grid_import_capacity_mw is None and any(value != 1 for value in self.grid_import_availability):
+            raise ValueError("grid import availability requires grid_import_capacity_mw")
+        if self.grid_export_capacity_mw is None and any(value != 1 for value in self.grid_export_availability):
+            raise ValueError("grid export availability requires grid_export_capacity_mw")
         if any(export > imported for imported, export in zip(self.grid_import_price_per_mwh, self.grid_export_price_per_mwh)):
             raise ValueError("grid export price cannot exceed import price in deterministic v1")
         scenario_ids = {s.id for s in self.scenarios}
@@ -106,6 +123,16 @@ class EnergyProjectCreate(BaseModel):
                     raise ValueError(f"scenario {name} series must match number_of_periods")
                 if any(v < 0 for v in values):
                     raise ValueError(f"scenario {name} values cannot be negative")
+            for name, values, capacity in (
+                ("grid import availability", scenario.grid_import_availability, self.grid_import_capacity_mw),
+                ("grid export availability", scenario.grid_export_availability, self.grid_export_capacity_mw),
+            ):
+                if values and len(values) != self.number_of_periods:
+                    raise ValueError(f"scenario {name} series must match number_of_periods")
+                if any(value < 0 or value > 1 for value in values):
+                    raise ValueError(f"scenario {name} values must be between zero and one")
+                if values and capacity is None:
+                    raise ValueError(f"scenario {name} requires a configured grid capacity")
             unknown_assets = set(scenario.natural_inflow_mwh_by_storage) - {storage.id for storage in self.storages}
             if unknown_assets:
                 raise ValueError(f"scenario inflows reference unknown storage IDs: {sorted(unknown_assets)}")
@@ -156,6 +183,8 @@ class EnergyPeriodResult(BaseModel):
     stored_energy_end_mwh: float
     grid_import_mwh: float
     grid_export_mwh: float
+    grid_import_availability: float = 1
+    grid_export_availability: float = 1
     unserved_energy_mwh: float
     renewable_curtailment_mwh: float
     spilled_inflow_mwh: float = 0
@@ -179,6 +208,8 @@ class EnergyScenarioPerformance(BaseModel):
     probability: float
     total_cost: float
     total_unserved_mwh: float
+    grid_import_outage_periods: int = 0
+    grid_export_outage_periods: int = 0
     terminal_energy_mwh: float
     terminal_energy_mwh_by_storage: dict[str, float] = Field(default_factory=dict)
     total_spilled_inflow_mwh: float = 0
@@ -283,6 +314,8 @@ class EnergySimulationStep(BaseModel):
     spilled_inflow_mwh: float
     grid_import_mwh: float
     grid_export_mwh: float
+    realized_grid_import_availability: float = 1
+    realized_grid_export_availability: float = 1
     unserved_energy_mwh: float = 0
     renewable_curtailment_mwh: float = 0
     period_cost: float
