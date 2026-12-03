@@ -15,7 +15,10 @@ def define_expected_cost_objective(model, data, scenarios, probabilities) -> Non
             + m.unserved_energy_mwh[s, t] * data.shortage_penalty_per_mwh
             + sum(m.spilled_inflow_mwh[s, a, t] for a in m.STORAGES) * data.spill_penalty_per_mwh
             for t in m.PERIODS)
-        return operations - sum(m.stored_energy_mwh[s, a, data.number_of_periods] for a in m.STORAGES) * data.terminal_energy_value_per_mwh
+        return operations - sum(
+            m.stored_energy_mwh[s, a, data.number_of_periods] * data.terminal_value_for_storage(storages[a])
+            for a in m.STORAGES
+        )
 
     model.scenario_cost = Expression(model.SCENARIOS, rule=scenario_cost)
     model.expected_total_system_cost = Expression(expr=sum(probabilities[s] * model.scenario_cost[s] for s in model.SCENARIOS))

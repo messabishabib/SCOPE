@@ -11,7 +11,7 @@ This document is the mathematical contract for the first energy module. Code nam
 - Charging and discharging are mutually exclusive.
 - Grid export price cannot exceed grid import price in this version.
 - Grid import and export capacities are optional connection ratings with base and scenario-specific availability profiles; omitted capacities preserve unlimited exchange.
-- Every asset has independent energy bounds, power limits, efficiencies, variable costs, initial state, and terminal requirement.
+- Every asset has independent energy bounds, power limits, efficiencies, variable costs, initial state, terminal requirement, and terminal opportunity value.
 - The deterministic model has no natural inflow; asset-specific scenario inflows are represented in the stochastic model and simulation.
 - Reserves and ramping are future extensions.
 
@@ -37,6 +37,7 @@ All physical storage variables and constraints below are applied for every `a �
 | `E̲` | `minimum_energy_mwh` | MWh | Minimum stored energy |
 | `E₀` | `initial_energy_mwh` | MWh | Initial stored energy |
 | `Eᴴ_min` | `terminal_energy_minimum_mwh` | MWh | Required final energy |
+| `vᴴ_a` | asset `terminal_energy_value_per_mwh` | currency/MWh | Marginal value of energy remaining at the horizon |
 | `P̄ᶜ`, `P̄ᵈ` | maximum charge/discharge power | MW | Pump and turbine limits |
 | `ηᶜ`, `ηᵈ` | charge/discharge efficiency | ratio | Conversion efficiencies |
 | `cˢ` | `spill_penalty_per_mwh` | currency/MWh | Penalty for spilled natural inflow |
@@ -60,12 +61,12 @@ Minimize total system cost:
 
 ```text
 Σt [πᶦ_t Gᶦ_t - πᵉ_t Gᵉ_t
-    + cᶜ Pᶜ_t Δt + cᵈ Pᵈ_t Δt
+    + Σa (cᶜ_a Pᶜ_{a,t} + cᵈ_a Pᵈ_{a,t}) Δt
     + cᵘ U_t]
-- vᴴ E_H
+- Σa vᴴ_a E_{a,H}
 ```
 
-Every term is a named Pyomo `Expression` in `optimization/objective.py` and is returned separately in the API result.
+Every term is a named Pyomo `Expression` in `optimization/objective.py` and is returned separately in the API result. An asset value overrides `EnergyProject.terminal_energy_value_per_mwh`; a null asset value inherits that project-level default so existing project payloads retain their original behavior. Results report both the portfolio terminal credit and its per-storage decomposition.
 
 ## Constraints
 

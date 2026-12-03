@@ -9,6 +9,7 @@ from app.main import app
 from app.modules.energy_storage.optimization.solve import solve
 from app.modules.energy_storage.optimization.stochastic.solve import solve as solve_stochastic
 from app.modules.energy_storage.schemas import EnergyOptimizationRequest, EnergyPlanningMode, EnergyProject, EnergyScenario, EnergySimulationRequest, StorageAsset
+from app.modules.energy_storage.services.demo import energy_demo_project
 from app.modules.energy_storage.services.runs import prepare_rolling_project
 from app.modules.energy_storage.services.simulation import simulate
 
@@ -37,6 +38,54 @@ def test_terminal_requirement_prevents_end_horizon_depletion():
     result = solve(project(prices=(100, 100), demand=(5, 5), initial=5, terminal=5))
     assert sum(x.discharge_power_mw for x in result.periods) == pytest.approx(0)
     assert result.periods[-1].stored_energy_end_mwh >= 5
+
+
+def test_asset_specific_terminal_values_direct_energy_to_the_higher_value_storage():
+    source = project(prices=(50, 50), demand=(0, 0))
+    source.storage.terminal_energy_value_per_mwh = 0
+    source.storages.append(StorageAsset(
+        id="high-value", name="High-value storage", energy_capacity_mwh=10, initial_energy_mwh=0,
+        terminal_energy_minimum_mwh=0, terminal_energy_value_per_mwh=100,
+        maximum_charge_power_mw=10, maximum_discharge_power_mw=10,
+        charge_efficiency=1, discharge_efficiency=1,
+    ))
+
+    result = solve(source)
+
+    final_by_storage = {item.storage_id: item.stored_energy_end_mwh for item in result.periods[-1].storage_dispatches}
+    assert final_by_storage[source.storage.id] == pytest.approx(0)
+    assert final_by_storage["high-value"] == pytest.approx(10)
+    assert result.costs.terminal_value == pytest.approx(1000)
+    assert result.costs.terminal_value_by_storage == pytest.approx({source.storage.id: 0, "high-value": 1000})
+    assert result.diagnostics["terminal_energy_value_per_mwh_by_storage"] == {source.storage.id: 0, "high-value": 100}
+
+
+def test_project_terminal_value_remains_the_fallback_for_legacy_assets():
+    source = project(prices=(50, 50), demand=(0, 0))
+    source.terminal_energy_value_per_mwh = 100
+
+    result = solve(source)
+
+    assert source.storage.terminal_energy_value_per_mwh is None
+    assert result.periods[-1].stored_energy_end_mwh == pytest.approx(10)
+    assert result.costs.terminal_value_by_storage[source.storage.id] == pytest.approx(1000)
+
+
+def test_asset_terminal_value_must_be_nonnegative():
+    payload = project().storage.model_dump(mode="json")
+    payload["terminal_energy_value_per_mwh"] = -1
+
+    with pytest.raises(ValueError, match="greater than or equal to 0"):
+        StorageAsset.model_validate(payload)
+
+
+def test_demo_configures_distinct_terminal_values_by_storage():
+    demo = energy_demo_project()
+
+    assert {storage.id: storage.terminal_energy_value_per_mwh for storage in demo.storages} == {
+        "upper-reservoir": 35,
+        "valley-battery": 65,
+    }
 
 
 def test_charge_and_discharge_are_mutually_exclusive():
@@ -132,7 +181,8 @@ def test_energy_api_runs_real_demo_model():
     with TestClient(app) as client:
         projects = client.get("/api/energy/projects")
         assert projects.status_code == 200
-        project_id = projects.json()[0]["id"]
+        project = projects.json()[0]
+        project_id = project["id"]
         response = client.post(f"/api/energy/projects/{project_id}/runs", json={"time_limit_seconds": 20})
         assert response.status_code == 202
         run_id = response.json()["id"]
@@ -143,6 +193,7 @@ def test_energy_api_runs_real_demo_model():
             sleep(.05)
         assert run["status"] == "optimal"
         assert run["result"]["diagnostics"]["solution_validated"] is True
+        assert set(run["result"]["costs"]["terminal_value_by_storage"]) == {storage["id"] for storage in project["storages"]}
         assert len(run["result"]["periods"]) == 24
 
 
@@ -194,6 +245,25 @@ def test_stochastic_model_shares_immediate_physical_decision():
     assert result.recommended_action is not None
     assert result.diagnostics["maximum_nonanticipativity_residual"] <= 1e-6
     assert result.diagnostics["solution_validated"] is True
+
+
+def test_stochastic_model_prices_terminal_energy_by_storage_and_scenario():
+    source = stochastic_project()
+    source.demand_mwh = [0, 0]
+    source.grid_import_price_per_mwh = [50, 50]
+    source.storage.terminal_energy_value_per_mwh = 0
+    source.storages.append(StorageAsset(
+        id="high-value", name="High-value storage", energy_capacity_mwh=10, initial_energy_mwh=0,
+        terminal_energy_minimum_mwh=0, terminal_energy_value_per_mwh=100,
+        maximum_charge_power_mw=10, maximum_discharge_power_mw=10,
+        charge_efficiency=1, discharge_efficiency=1,
+    ))
+
+    result = solve_stochastic(source, commitment_periods=1)
+
+    assert result.costs.terminal_value_by_storage == pytest.approx({source.storage.id: 0, "high-value": 1000})
+    assert all(item.terminal_value_by_storage == pytest.approx({source.storage.id: 0, "high-value": 1000}) for item in result.scenario_performance)
+    assert result.diagnostics["terminal_energy_value_per_mwh_by_storage"] == {source.storage.id: 0, "high-value": 100}
 
 
 def test_stochastic_model_enforces_grid_capacity_in_every_scenario():
@@ -262,9 +332,11 @@ def test_stochastic_spill_is_bounded_costed_and_reported_by_scenario_and_storage
 
 def test_rolling_horizon_updates_each_storage_state():
     source = stochastic_project()
+    source.storage.terminal_energy_value_per_mwh = 40
     source.storages.append(StorageAsset(
         id="second", name="Second", energy_capacity_mwh=12, initial_energy_mwh=3,
-        terminal_energy_minimum_mwh=0, maximum_charge_power_mw=4, maximum_discharge_power_mw=4,
+        terminal_energy_minimum_mwh=0, terminal_energy_value_per_mwh=70,
+        maximum_charge_power_mw=4, maximum_discharge_power_mw=4,
         charge_efficiency=1, discharge_efficiency=1,
     ))
     rolling = prepare_rolling_project(source, EnergyOptimizationRequest(
@@ -272,6 +344,7 @@ def test_rolling_horizon_updates_each_storage_state():
         current_energy_mwh_by_storage={source.storages[0].id: 4, "second": 7},
     ))
     assert {storage.id: storage.initial_energy_mwh for storage in rolling.storages} == {source.storages[0].id: 4, "second": 7}
+    assert {storage.id: storage.terminal_energy_value_per_mwh for storage in rolling.storages} == {source.storage.id: 40, "second": 70}
 
 
 def test_rolling_horizon_slices_forecasts_and_updates_state():
@@ -349,6 +422,30 @@ def test_simulation_charges_realized_spill_consistently_with_the_optimizer():
         assert policy.costs.spillage == pytest.approx(5)
         assert policy.costs.total == pytest.approx(5)
         assert policy.steps[0].period_cost == pytest.approx(5)
+
+
+def test_simulation_credits_terminal_energy_by_storage():
+    source = project(prices=(50, 50), demand=(0, 0), initial=2)
+    source.grid_import_capacity_mw = 0
+    source.storage.terminal_energy_value_per_mwh = 10
+    source.storage.variable_charge_cost_per_mwh = 100
+    source.storage.variable_discharge_cost_per_mwh = 100
+    source.storages.append(StorageAsset(
+        id="second", name="Second", energy_capacity_mwh=10, initial_energy_mwh=3,
+        terminal_energy_minimum_mwh=0, terminal_energy_value_per_mwh=20,
+        maximum_charge_power_mw=10, maximum_discharge_power_mw=10,
+        charge_efficiency=1, discharge_efficiency=1,
+        variable_charge_cost_per_mwh=100, variable_discharge_cost_per_mwh=100,
+    ))
+
+    result = simulate(source, EnergySimulationRequest(
+        policies=[EnergyPlanningMode.deterministic], horizon_periods=1, lookahead_periods=1,
+    ))
+
+    policy = result.policy_results[0]
+    assert policy.costs.terminal_value_by_storage == pytest.approx({source.storage.id: 20, "second": 60})
+    assert policy.costs.terminal_value == pytest.approx(80)
+    assert policy.costs.total == pytest.approx(-80)
 
 
 def test_simulation_enforces_grid_outage_and_prices_unserved_energy():
