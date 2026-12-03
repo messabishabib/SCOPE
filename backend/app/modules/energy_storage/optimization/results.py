@@ -23,12 +23,23 @@ def extract_result(model, data: EnergyProject, status: str, runtime: float, solv
             grid_export_mwh=value(model.grid_export_mwh[t]), grid_import_availability=data.grid_import_availability[t],
             grid_export_availability=data.grid_export_availability[t], unserved_energy_mwh=value(model.unserved_energy_mwh[t]),
             renewable_curtailment_mwh=value(model.renewable_curtailment_mwh[t]), spilled_inflow_mwh=0, storage_dispatches=dispatches))
+    terminal_value_by_storage = {
+        storage.id: value(model.stored_energy_mwh[storage.id, data.number_of_periods]) * data.terminal_value_for_storage(storage)
+        for storage in data.storages
+    }
     costs = EnergyCostBreakdown(
         grid_import=value(model.grid_import_cost), grid_export_revenue=value(model.grid_export_revenue),
         charging=value(model.charging_cost), discharging=value(model.discharging_cost), shortage=value(model.shortage_cost),
-        spillage=0, terminal_value=value(model.terminal_storage_value), total=value(model.total_system_cost))
+        spillage=0, terminal_value=value(model.terminal_storage_value), terminal_value_by_storage=terminal_value_by_storage,
+        total=value(model.total_system_cost))
     curtailment = sum(p.renewable_curtailment_mwh for p in periods)
-    diagnostics = {**solver_diagnostics, **validate_solution(model, data)}
+    diagnostics = {
+        **solver_diagnostics,
+        **validate_solution(model, data),
+        "terminal_energy_value_per_mwh_by_storage": {
+            storage.id: data.terminal_value_for_storage(storage) for storage in data.storages
+        },
+    }
     return EnergyOptimizationResult(status=status, objective_value=value(model.minimize_total_system_cost), solver_runtime_seconds=runtime,
         periods=periods, costs=costs, total_unserved_mwh=sum(p.unserved_energy_mwh for p in periods), renewable_curtailment_mwh=curtailment, total_spilled_inflow_mwh=0, diagnostics=diagnostics)
 

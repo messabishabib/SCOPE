@@ -10,7 +10,10 @@ def define_objective(model, data) -> None:
     model.charging_cost = Expression(expr=sum(model.charge_power_mw[a, t] * hours * storages[a].variable_charge_cost_per_mwh for a in model.STORAGES for t in model.PERIODS))
     model.discharging_cost = Expression(expr=sum(model.discharge_power_mw[a, t] * hours * storages[a].variable_discharge_cost_per_mwh for a in model.STORAGES for t in model.PERIODS))
     model.shortage_cost = Expression(expr=sum(model.unserved_energy_mwh[t] * data.shortage_penalty_per_mwh for t in model.PERIODS))
-    model.terminal_storage_value = Expression(expr=sum(model.stored_energy_mwh[a, data.number_of_periods] for a in model.STORAGES) * data.terminal_energy_value_per_mwh)
+    model.terminal_storage_value = Expression(expr=sum(
+        model.stored_energy_mwh[a, data.number_of_periods] * data.terminal_value_for_storage(storages[a])
+        for a in model.STORAGES
+    ))
     model.total_system_cost = Expression(expr=model.grid_import_cost - model.grid_export_revenue + model.charging_cost + model.discharging_cost + model.shortage_cost - model.terminal_storage_value)
     model.minimize_total_system_cost = Objective(expr=model.total_system_cost, sense=minimize)
 

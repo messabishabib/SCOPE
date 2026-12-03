@@ -16,6 +16,7 @@ class StorageAsset(BaseModel):
     minimum_energy_mwh: float = Field(ge=0, default=0)
     initial_energy_mwh: float = Field(ge=0)
     terminal_energy_minimum_mwh: float = Field(ge=0)
+    terminal_energy_value_per_mwh: float | None = Field(default=None, ge=0)
     maximum_charge_power_mw: float = Field(gt=0)
     maximum_discharge_power_mw: float = Field(gt=0)
     charge_efficiency: float = Field(gt=0, le=1)
@@ -83,6 +84,12 @@ class EnergyProjectCreate(BaseModel):
     def storage(self) -> StorageAsset:
         """Compatibility accessor for older internal callers and Python clients."""
         return self.storages[0]
+
+    def terminal_value_for_storage(self, storage: StorageAsset) -> float:
+        """Resolve an asset override while preserving the legacy project default."""
+        if storage.terminal_energy_value_per_mwh is not None:
+            return storage.terminal_energy_value_per_mwh
+        return self.terminal_energy_value_per_mwh
 
     @model_validator(mode="after")
     def validate_series(self):
@@ -199,6 +206,7 @@ class EnergyCostBreakdown(BaseModel):
     shortage: float
     spillage: float = 0
     terminal_value: float
+    terminal_value_by_storage: dict[str, float] = Field(default_factory=dict)
     total: float
 
 
@@ -212,6 +220,8 @@ class EnergyScenarioPerformance(BaseModel):
     grid_export_outage_periods: int = 0
     terminal_energy_mwh: float
     terminal_energy_mwh_by_storage: dict[str, float] = Field(default_factory=dict)
+    terminal_value: float = 0
+    terminal_value_by_storage: dict[str, float] = Field(default_factory=dict)
     total_spilled_inflow_mwh: float = 0
     spilled_inflow_mwh_by_storage: dict[str, float] = Field(default_factory=dict)
 

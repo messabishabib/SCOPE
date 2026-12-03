@@ -6,7 +6,7 @@ date: "2026-12-03"
 date-format: "D MMMM YYYY"
 ---
 
-**Model baseline:** multi-asset stochastic dispatch with optimized inflow spillage and scenario-dependent grid availability, 3 December 2026
+**Model baseline:** multi-asset stochastic dispatch with asset-specific terminal values, optimized inflow spillage, and scenario-dependent grid availability, 3 December 2026
 **Audience:** developers, model reviewers, energy-system analysts, and future contributors  
 **Purpose:** define the implemented mathematical model, explain how it is solved and validated, and establish a controlled path toward a multistage dynamic model.
 
@@ -32,6 +32,7 @@ The current scope includes:
 - unserved energy with a penalty;
 - asset-specific natural inflows in stochastic studies;
 - asset- and scenario-specific optimized inflow spillage with an explicit penalty;
+- asset-specific terminal energy opportunity values with a project-level compatibility fallback;
 - rolling-horizon reoptimization from observed asset states;
 - closed-loop comparison of deterministic and stochastic policies;
 - independent post-solve validation of the principal physical equations.
@@ -69,10 +70,10 @@ All assets are currently connected to the same unconstrained electrical bus. The
 | $c^{ch}_a,c^{dis}_a$ | Variable storage operating costs | currency/MWh |
 | $c^U$ | Unserved-energy penalty | currency/MWh |
 | $c^S$ | Inflow-spillage penalty | currency/MWh |
-| $v^E$ | Terminal value of stored energy | currency/MWh |
+| $v^E_a$ | Terminal value of stored energy in asset $a$ | currency/MWh |
 | $p_\omega$ | Normalized scenario probability | ratio |
 
-The implemented terminal value $v^E$ is common to all assets. Asset-specific terminal values are a planned refinement because different technologies and reservoirs can have materially different opportunity values.
+Each asset may define its own $v^E_a$. If it is omitted, the project-level `terminal_energy_value_per_mwh` is used as a backward-compatible default. This permits technology- and reservoir-specific opportunity values without changing existing project results.
 
 ### Decision variables
 
@@ -105,10 +106,16 @@ $$
 +\sum_{a\in\mathcal A}
 \left(c^{ch}_aP^{ch}_{a,t}+c^{dis}_aP^{dis}_{a,t}\right)\Delta t
 \right]
--v^E\sum_{a\in\mathcal A}E_{a,H}.
+-\sum_{a\in\mathcal A}v^E_aE_{a,H}.
 $$
 
 The terminal-value term discourages artificial depletion at the end of a finite look-ahead window. Hard terminal minimums provide an additional feasibility requirement. These mechanisms have different meanings: a terminal minimum is a constraint, whereas terminal value represents the opportunity cost of energy remaining after the modeled horizon.
+
+#### Calibration guidance
+
+The terminal coefficient is a marginal continuation value in currency per MWh of stored energy at the planning boundary. It should represent the value expected after the modeled window, not the historical acquisition cost of the energy. Suitable evidence includes a longer-horizon model's terminal-state shadow values, historical marginal water values, or the avoided cost of future grid purchases. For a battery valued from an expected future discharge price, a first approximation is the future price multiplied by discharge efficiency, less marginal discharge and degradation costs. Reservoir values should also reflect downstream water use and seasonal scarcity when those effects lie outside the short-term model.
+
+Calibration should use low, central, and high cases and compare resulting final states, dispatch, shortage, and terminal credit. Values should remain below implausible scarcity or unserved-energy penalties unless retained energy truly has that consequence; otherwise the model may hoard energy. Hard safety, contractual, or environmental requirements belong in `terminal_energy_minimum_mwh`, not in an inflated economic value. The current coefficient is linear and constant within a run, so it is a local approximation rather than a state-dependent value function.
 
 ### System energy balance
 
@@ -252,7 +259,7 @@ The controller performs the following sequence:
 7. Apply physical limits, update each asset state, and record any adjustment or spill.
 8. Advance one interval and repeat.
 
-An intermediate window does not impose the original end-of-study terminal minimum prematurely. The preparation service replaces it with the asset's physical minimum until the rolling window reaches the end of the complete study.
+An intermediate window does not impose the original end-of-study terminal minimum prematurely. The preparation service replaces it with the asset's physical minimum until the rolling window reaches the end of the complete study. Asset-specific terminal values remain active at every look-ahead boundary because they approximate continuation value and prevent myopic depletion.
 
 This process is model-predictive control. It creates feedback because every new optimization depends on the realized state, but it does not precompute a policy for every possible future state. The theoretical foundation and terminology follow the standard MPC framework described by Rawlings, Mayne, and Diehl.
 
@@ -303,7 +310,7 @@ A result is marked validated only when the measured residuals fall within tolera
 
 Every asynchronous run stores a complete project and request snapshot. This makes the numerical input to a historical run reproducible even if the project is edited later. Reproducibility still depends on recording software and solver versions when studies are used for formal comparison; version metadata is a recommended addition.
 
-The automated test suite covers single-asset compatibility, multi-asset deterministic dispatch, stochastic nonanticipativity, asset-specific inflows, exact wet/dry spill accounting, spill-cost consistency in closed-loop simulation, rolling state replacement, closed-loop state continuity, background API execution, and result validation.
+The automated test suite covers single-asset compatibility, asset-specific terminal dispatch and accounting, multi-asset deterministic dispatch, stochastic nonanticipativity, asset-specific inflows, exact wet/dry spill accounting, spill-cost consistency in closed-loop simulation, rolling state replacement, closed-loop state continuity, background API execution, and result validation.
 
 ## Current assumptions and limitations
 
@@ -318,7 +325,7 @@ The following assumptions define the interpretation of present results:
 7. **No degradation or cycling limits.** Battery aging, cycle budgets, and state-dependent efficiency are absent.
 8. **No self-discharge, ramping, or minimum operating duration.** Power can change freely between intervals within its static limit.
 9. **No reserves or ancillary services.** Storage earns value only through the modeled energy balance and terminal energy.
-10. **Common terminal energy value.** Technology-specific and state-dependent opportunity values are absent.
+10. **Linear terminal energy values.** Values may differ by asset but remain constant, scenario-independent marginal approximations rather than state-dependent continuation functions.
 11. **Constant interval duration.** One $\Delta t$ applies throughout a study.
 
 These are model boundaries, not implementation details. A study conclusion should not rely on a phenomenon that the formulation does not represent.
@@ -332,7 +339,7 @@ The first phase should improve the current MILP without changing its fundamental
 1. **Completed 25 November 2026:** add an asset-specific stochastic spill variable, spill penalty, residual validation, scenario/asset reporting, simulation cost alignment, UI interpretation, and analytical regression tests.
 2. **Completed 25 November 2026:** add optional fixed grid import/export capacities, outage representation through zero capacity, optimizer/simulator consistency, shortage and curtailment accounting, capacity diagnostics, UI interpretation, and analytical regression tests.
 3. **Completed 3 December 2026:** add base and scenario-specific grid availability profiles, partial deratings, complete outages, rolling-window slicing, realized-path enforcement, outage reporting, UI interpretation, and analytical regression tests.
-4. Add asset-specific terminal energy values and document how they are calibrated.
+4. **Completed 3 December 2026:** add asset-specific terminal energy values, legacy project-level fallback, deterministic and stochastic objective integration, rolling-horizon and simulation alignment, per-asset result reporting, UI interpretation, calibration guidance, and analytical regression tests.
 5. Add self-discharge, charge and discharge availability, and optional ramp limits.
 6. Add battery degradation costs, throughput accounting, and cycle constraints where relevant.
 7. Add optional reserve products and headroom constraints.
@@ -421,6 +428,7 @@ For each upgrade:
 | 2026-11-25 | Optimized spillage | Added bounded scenario- and asset-indexed spillage to the stochastic state transition and objective; aligned result extraction, simulation costs, UI reporting, and diagnostics | Analytical wet/dry regression tests, full backend suite, frontend production build, regenerated PDF |
 | 2026-11-25 | Fixed grid connection | Added optional import/export ratings to deterministic and stochastic dispatch; aligned closed-loop shortage, curtailment, cost, UI, and residual diagnostics | Binding import/export, half-hour scaling, stochastic capacity, and complete-outage regression tests |
 | 2026-12-03 | Grid availability profiles | Added base and scenario-specific import/export availability, deratings and outages; aligned rolling horizons, realized simulation, diagnostics, and UI reporting | Deterministic derating, scenario outage, validation, rolling-slice, full backend suite, and frontend production build |
+| 2026-12-03 | Asset-specific terminal values | Added per-storage continuation values with project-level fallback; aligned deterministic/stochastic objectives, simulation accounting, diagnostics, UI reporting, and calibration guidance | Analytical allocation, compatibility, stochastic scenario, simulation accounting, full backend suite, and frontend production build |
 
 ## Implementation map
 

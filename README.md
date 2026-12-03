@@ -138,11 +138,11 @@ The maintained source is `docs/energy-storage-model-and-roadmap.md`; the command
 
 ## Current boundaries
 
-The current release supports deterministic what-if runs, expected-cost two-stage planning, a blended risk-aware objective, finite-scenario worst-case protection, deterministic and stochastic multi-storage dispatch, asset-specific natural inflows and optimized spillage by scenario, time-varying grid capacity and outage profiles, rolling-horizon execution, and closed-loop policy simulation. ADP/SDDP, Excel import/export, authentication, and production-grade distributed jobs are not implemented. Unsupported minimum activation duration is rejected clearly during validation.
+The current release supports deterministic what-if runs, expected-cost two-stage planning, a blended risk-aware objective, finite-scenario worst-case protection, deterministic and stochastic multi-storage dispatch, asset-specific natural inflows and optimized spillage by scenario, time-varying grid capacity and outage profiles, asset-specific terminal energy values, rolling-horizon execution, and closed-loop policy simulation. ADP/SDDP, Excel import/export, authentication, and production-grade distributed jobs are not implemented. Unsupported minimum activation duration is rejected clearly during validation.
 
 ## Roadmap
 
-The time-varying grid-availability milestone is complete. The next energy-model milestone adds asset-specific terminal energy values and calibration guidance. Later milestones cover degradation, risk measures such as CVaR, multistage scenario trees, and hybrid SDDP/MILP approaches. The maintained [scientific roadmap](docs/energy-storage-model-and-roadmap.md#development-roadmap) records the rationale and validation criteria for each upgrade.
+The asset-specific terminal-value milestone is complete. The next energy-model milestone adds self-discharge, charge/discharge availability, and optional ramp limits. Later milestones cover degradation, risk measures such as CVaR, multistage scenario trees, and hybrid SDDP/MILP approaches. The maintained [scientific roadmap](docs/energy-storage-model-and-roadmap.md#development-roadmap) records the rationale and validation criteria for each upgrade.
 
 ## License
 

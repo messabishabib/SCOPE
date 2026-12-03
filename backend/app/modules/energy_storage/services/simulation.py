@@ -222,7 +222,11 @@ def _summarize_policy(project, policy, steps, final_energies):
     shortage_cost = sum(step.unserved_energy_mwh for step in steps) * project.shortage_penalty_per_mwh
     # Value remaining water at the evaluation boundary so a policy cannot look
     # artificially cheap merely by emptying the reservoir before simulation ends.
-    terminal_value = sum(final_energies.values()) * project.terminal_energy_value_per_mwh
+    terminal_value_by_storage = {
+        storage.id: final_energies[storage.id] * project.terminal_value_for_storage(storage)
+        for storage in project.storages
+    }
+    terminal_value = sum(terminal_value_by_storage.values())
     total = grid_import_cost - export_revenue + charging_cost + discharging_cost + shortage_cost + spillage_cost - terminal_value
     statuses = {step.solve_status for step in steps}
     status = "optimal" if statuses == {"optimal"} else "feasible" if statuses <= {"optimal", "feasible"} else "failed"
@@ -238,6 +242,7 @@ def _summarize_policy(project, policy, steps, final_energies):
             shortage=shortage_cost,
             spillage=spillage_cost,
             terminal_value=terminal_value,
+            terminal_value_by_storage=terminal_value_by_storage,
             total=total,
         ),
         total_grid_import_mwh=sum(step.grid_import_mwh for step in steps),
