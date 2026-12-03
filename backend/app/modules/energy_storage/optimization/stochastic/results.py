@@ -5,7 +5,7 @@ from ...schemas import (
     EnergyPlanningMode, EnergyRecommendedAction, EnergyScenarioPerformance,
     StoragePeriodResult, StorageRecommendedAction,
 )
-from .constraints import demand, export_price, import_price, renewable
+from .constraints import demand, export_availability, export_price, import_availability, import_price, renewable
 from .validation import validate_solution
 
 
@@ -30,6 +30,7 @@ def extract_result(model, data, scenarios, probabilities, status, runtime, commi
             charge_power_mw=sum(x.charge_power_mw for x in dispatches), discharge_power_mw=sum(x.discharge_power_mw for x in dispatches),
             stored_energy_start_mwh=sum(x.stored_energy_start_mwh for x in dispatches), stored_energy_end_mwh=sum(x.stored_energy_end_mwh for x in dispatches),
             grid_import_mwh=expected(lambda s: value(model.grid_import_mwh[s, t])), grid_export_mwh=expected(lambda s: value(model.grid_export_mwh[s, t])),
+            grid_import_availability=expected(lambda s: import_availability(data, scenarios[s], t)), grid_export_availability=expected(lambda s: export_availability(data, scenarios[s], t)),
             unserved_energy_mwh=expected(lambda s: value(model.unserved_energy_mwh[s, t])), renewable_curtailment_mwh=expected(lambda s: value(model.renewable_curtailment_mwh[s, t])),
             spilled_inflow_mwh=sum(x.spilled_inflow_mwh for x in dispatches),
             storage_dispatches=dispatches,
@@ -46,7 +47,7 @@ def extract_result(model, data, scenarios, probabilities, status, runtime, commi
     for sid, scenario in scenarios.items():
         terminal_by_storage = {a: value(model.stored_energy_mwh[sid, a, data.number_of_periods]) for a in model.STORAGES}
         spill_by_storage = {a: sum(value(model.spilled_inflow_mwh[sid, a, t]) for t in model.PERIODS) for a in model.STORAGES}
-        performance.append(EnergyScenarioPerformance(scenario_id=sid, scenario_name=scenario.name, probability=probabilities[sid], total_cost=value(model.scenario_cost[sid]), total_unserved_mwh=sum(value(model.unserved_energy_mwh[sid, t]) for t in model.PERIODS), total_spilled_inflow_mwh=sum(spill_by_storage.values()), spilled_inflow_mwh_by_storage=spill_by_storage, terminal_energy_mwh=sum(terminal_by_storage.values()), terminal_energy_mwh_by_storage=terminal_by_storage))
+        performance.append(EnergyScenarioPerformance(scenario_id=sid, scenario_name=scenario.name, probability=probabilities[sid], total_cost=value(model.scenario_cost[sid]), total_unserved_mwh=sum(value(model.unserved_energy_mwh[sid, t]) for t in model.PERIODS), grid_import_outage_periods=0 if data.grid_import_capacity_mw is None else sum(data.grid_import_capacity_mw * import_availability(data, scenario, t) <= 1e-9 for t in model.PERIODS), grid_export_outage_periods=0 if data.grid_export_capacity_mw is None else sum(data.grid_export_capacity_mw * export_availability(data, scenario, t) <= 1e-9 for t in model.PERIODS), total_spilled_inflow_mwh=sum(spill_by_storage.values()), spilled_inflow_mwh_by_storage=spill_by_storage, terminal_energy_mwh=sum(terminal_by_storage.values()), terminal_energy_mwh_by_storage=terminal_by_storage))
     reference = next(iter(scenarios))
     storage_actions = [StorageRecommendedAction(storage_id=a, storage_name=storages[a].name, charge_power_mw=value(model.charge_power_mw[reference, a, 0]), discharge_power_mw=value(model.discharge_power_mw[reference, a, 0])) for a in model.STORAGES]
     charge, discharge = sum(x.charge_power_mw for x in storage_actions), sum(x.discharge_power_mw for x in storage_actions)

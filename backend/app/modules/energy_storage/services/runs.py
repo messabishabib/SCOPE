@@ -47,7 +47,7 @@ def prepare_rolling_project(project: EnergyProject, request: EnergyOptimizationR
     start = request.current_period
     payload = project.model_dump(mode="json")
     payload["number_of_periods"] = end - start
-    for field in ("demand_mwh", "renewable_generation_mwh", "grid_import_price_per_mwh", "grid_export_price_per_mwh"):
+    for field in ("demand_mwh", "renewable_generation_mwh", "grid_import_price_per_mwh", "grid_export_price_per_mwh", "grid_import_availability", "grid_export_availability"):
         payload[field] = payload[field][start:end]
     for storage_payload, storage in zip(payload["storages"], project.storages):
         storage_payload["initial_energy_mwh"] = current_energies[storage.id]
@@ -56,7 +56,7 @@ def prepare_rolling_project(project: EnergyProject, request: EnergyOptimizationR
     if end < project.number_of_periods:
         for storage_payload, storage in zip(payload["storages"], project.storages):
             storage_payload["terminal_energy_minimum_mwh"] = storage.minimum_energy_mwh
-    payload["scenarios"] = [{**scenario, "demand_multiplier":scenario["demand_multiplier"][start:end], "renewable_multiplier":scenario["renewable_multiplier"][start:end], "price_multiplier":scenario["price_multiplier"][start:end], "natural_inflow_mwh":scenario["natural_inflow_mwh"][start:end], "natural_inflow_mwh_by_storage":{storage_id: values[start:end] for storage_id, values in scenario.get("natural_inflow_mwh_by_storage", {}).items()}} for scenario in payload["scenarios"]]
+    payload["scenarios"] = [{**scenario, "demand_multiplier":scenario["demand_multiplier"][start:end], "renewable_multiplier":scenario["renewable_multiplier"][start:end], "price_multiplier":scenario["price_multiplier"][start:end], "grid_import_availability":scenario.get("grid_import_availability", [])[start:end], "grid_export_availability":scenario.get("grid_export_availability", [])[start:end], "natural_inflow_mwh":scenario["natural_inflow_mwh"][start:end], "natural_inflow_mwh_by_storage":{storage_id: values[start:end] for storage_id, values in scenario.get("natural_inflow_mwh_by_storage", {}).items()}} for scenario in payload["scenarios"]]
     return EnergyProject.model_validate(payload)
 
 

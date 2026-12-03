@@ -48,7 +48,7 @@ def simulate(project: EnergyProject, request: EnergySimulationRequest) -> Energy
         diagnostics={
             "execution": "receding horizon: optimize, apply first action, reveal realization, update state",
             "same_realized_path_for_all_policies": True,
-            "grid_assumption": "fixed import/export capacities are enforced when configured; deficits beyond import capacity are unserved",
+            "grid_assumption": "fixed capacities are derated by realized availability; deficits beyond import capacity are unserved",
         },
     )
 
@@ -118,6 +118,8 @@ def _execute_realized_step(
     renewable = project.renewable_generation_mwh[period] * scenario.renewable_multiplier[period]
     import_price = project.grid_import_price_per_mwh[period] * scenario.price_multiplier[period]
     export_price = project.grid_export_price_per_mwh[period] * scenario.price_multiplier[period]
+    import_availability = scenario.grid_import_availability[period] if scenario.grid_import_availability else project.grid_import_availability[period]
+    export_availability = scenario.grid_export_availability[period] if scenario.grid_export_availability else project.grid_export_availability[period]
     storage_steps = []
     for index, storage in enumerate(project.storages):
         inflow = scenario.natural_inflow_mwh_by_storage.get(storage.id, scenario.natural_inflow_mwh if index == 0 else [0.0] * project.number_of_periods)[period]
@@ -139,8 +141,8 @@ def _execute_realized_step(
     total_charge = sum(x.applied_charge_power_mw for x in storage_steps)
     total_discharge = sum(x.applied_discharge_power_mw for x in storage_steps)
     net_grid_need = demand + total_charge * hours - renewable - total_discharge * hours
-    import_limit = float("inf") if project.grid_import_capacity_mw is None else project.grid_import_capacity_mw * hours
-    export_limit = float("inf") if project.grid_export_capacity_mw is None else project.grid_export_capacity_mw * hours
+    import_limit = float("inf") if project.grid_import_capacity_mw is None else project.grid_import_capacity_mw * import_availability * hours
+    export_limit = float("inf") if project.grid_export_capacity_mw is None else project.grid_export_capacity_mw * export_availability * hours
     grid_import = min(max(0.0, net_grid_need), import_limit)
     unserved = max(0.0, net_grid_need - grid_import)
     grid_export = min(max(0.0, -net_grid_need), export_limit)
@@ -200,6 +202,8 @@ def _execute_realized_step(
         spilled_inflow_mwh=total_spill,
         grid_import_mwh=grid_import,
         grid_export_mwh=grid_export,
+        realized_grid_import_availability=import_availability,
+        realized_grid_export_availability=export_availability,
         unserved_energy_mwh=unserved,
         renewable_curtailment_mwh=renewable_curtailment,
         period_cost=period_cost,
