@@ -8,6 +8,7 @@ realized performance easy to inspect independently.
 
 from datetime import datetime
 
+from ..optimization.dadp import BayesianDADPPolicy
 from ..optimization.solve import solve as solve_deterministic
 from ..optimization.stochastic.solve import solve as solve_stochastic
 from ..schemas import (
@@ -64,24 +65,44 @@ def _simulate_policy(
 ) -> EnergySimulationPolicyResult:
     if policy == EnergyPlanningMode.stochastic and not project.scenarios:
         raise ValueError("the stochastic policy requires at least one configured energy scenario")
+    if policy == EnergyPlanningMode.bayesian_dadp and not project.scenarios:
+        raise ValueError("the Bayesian DADP policy requires at least one configured energy scenario")
 
     stored_energies = dict(initial_energies)
     steps: list[EnergySimulationStep] = []
+    dadp_policy = (
+        BayesianDADPPolicy.train(
+            project,
+            state_grid_points=request.dadp_state_grid_points,
+            action_grid_points=request.dadp_action_grid_points,
+            coordination_iterations=request.dadp_coordination_iterations,
+            observation_std_fraction=request.bayesian_observation_std_fraction,
+        )
+        if policy == EnergyPlanningMode.bayesian_dadp
+        else None
+    )
     for period in range(start, end):
-        planning_request = EnergyOptimizationRequest(
-            mode=policy,
-            current_period=period,
-            current_energy_mwh_by_storage=stored_energies,
-            lookahead_periods=min(request.lookahead_periods, project.number_of_periods - period),
-            commitment_periods=request.commitment_periods,
-            time_limit_seconds=request.time_limit_seconds,
-        )
-        planning_project = prepare_rolling_project(project, planning_request)
-        solution = (
-            solve_stochastic(planning_project, request.time_limit_seconds, request.commitment_periods)
-            if policy == EnergyPlanningMode.stochastic
-            else solve_deterministic(planning_project, request.time_limit_seconds)
-        )
+        if dadp_policy is not None:
+            probabilities_used = dict(dadp_policy.probabilities)
+            solution = dadp_policy.solve_period(
+                period, stored_energies, time_limit_seconds=request.time_limit_seconds
+            )
+        else:
+            probabilities_used = {}
+            planning_request = EnergyOptimizationRequest(
+                mode=policy,
+                current_period=period,
+                current_energy_mwh_by_storage=stored_energies,
+                lookahead_periods=min(request.lookahead_periods, project.number_of_periods - period),
+                commitment_periods=request.commitment_periods,
+                time_limit_seconds=request.time_limit_seconds,
+            )
+            planning_project = prepare_rolling_project(project, planning_request)
+            solution = (
+                solve_stochastic(planning_project, request.time_limit_seconds, request.commitment_periods)
+                if policy == EnergyPlanningMode.stochastic
+                else solve_deterministic(planning_project, request.time_limit_seconds)
+            )
         if not solution.periods:
             raise RuntimeError(f"{policy.value} policy returned no action at period {period}: {solution.status}")
 
@@ -95,9 +116,20 @@ def _simulate_policy(
             planned_discharge_power_mw={x.storage_id: x.discharge_power_mw for x in planned.storage_dispatches},
             solve_status=solution.status,
             solver_runtime_seconds=solution.solver_runtime_seconds,
+            scenario_probabilities=probabilities_used,
         )
         steps.append(step)
         stored_energies = {x.storage_id: x.stored_energy_end_mwh for x in step.storage_steps}
+        if dadp_policy is not None:
+            dadp_policy.observe(
+                period,
+                demand_mwh=step.realized_demand_mwh,
+                renewable_mwh=step.realized_renewable_mwh,
+                import_price_per_mwh=step.realized_import_price_per_mwh,
+                inflow_mwh_by_storage={
+                    asset.storage_id: asset.realized_inflow_mwh for asset in step.storage_steps
+                },
+            )
 
     return _summarize_policy(project, policy, steps, stored_energies)
 
@@ -111,6 +143,7 @@ def _execute_realized_step(
     planned_discharge_power_mw: dict[str, float],
     solve_status: str,
     solver_runtime_seconds: float,
+    scenario_probabilities: dict[str, float] | None = None,
 ) -> EnergySimulationStep:
     """Apply a planned physical action to one newly observed period."""
     hours = project.interval_hours
@@ -207,6 +240,7 @@ def _execute_realized_step(
         unserved_energy_mwh=unserved,
         renewable_curtailment_mwh=renewable_curtailment,
         period_cost=period_cost,
+        scenario_probabilities=scenario_probabilities or {},
         storage_steps=storage_steps,
     )
 

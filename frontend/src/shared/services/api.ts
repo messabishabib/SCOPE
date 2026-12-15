@@ -1,4 +1,4 @@
-import type {Comparison,EnergyProject,EnergyRun,EnergySimulationRun,PlanningMode,Project,Run,Scenario} from '../types'
+import type {Comparison,EnergyPlanningMode,EnergyProject,EnergyRun,EnergySimulationRun,PlanningMode,Project,Run,Scenario} from '../types'
 const json=async<T>(url:string,init?:RequestInit):Promise<T>=>{const r=await fetch(url,init);if(!r.ok)throw new Error(await r.text());return r.json()}
 const send=(method:string,body:unknown):RequestInit=>({method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
 export const api={
@@ -11,9 +11,9 @@ export const api={
  updateScenario:(projectId:string,scenario:Scenario)=>json<Scenario>(`/api/projects/${projectId}/scenarios/${scenario.id}`,send('PUT',scenario)),
  compare:(baseline:string,candidate:string)=>json<Comparison>(`/api/runs/compare/${baseline}/${candidate}`)
  ,energyProjects:()=>json<EnergyProject[]>('/api/energy/projects')
- ,runEnergy:(id:string,request:{mode:'deterministic'|'stochastic';current_period:number;current_energy_mwh_by_storage:Record<string,number>;lookahead_periods:number;commitment_periods:number})=>json<EnergyRun>(`/api/energy/projects/${id}/runs`,send('POST',{time_limit_seconds:60,...request}))
+ ,runEnergy:(id:string,request:{mode:EnergyPlanningMode;current_period:number;current_energy_mwh_by_storage:Record<string,number>;lookahead_periods:number;commitment_periods:number})=>json<EnergyRun>(`/api/energy/projects/${id}/runs`,send('POST',{time_limit_seconds:60,...request}))
  ,getEnergyRun:(id:string)=>json<EnergyRun>(`/api/energy/runs/${id}`)
- ,simulateEnergy:(id:string,request:{policies:('deterministic'|'stochastic')[];realized_scenario_id:string|null;start_period:number;horizon_periods:number;current_energy_mwh_by_storage:Record<string,number>;lookahead_periods:number;commitment_periods:number})=>json<EnergySimulationRun>(`/api/energy/projects/${id}/simulations`,send('POST',{time_limit_seconds:30,...request}))
+ ,simulateEnergy:(id:string,request:{policies:EnergyPlanningMode[];realized_scenario_id:string|null;start_period:number;horizon_periods:number;current_energy_mwh_by_storage:Record<string,number>;lookahead_periods:number;commitment_periods:number})=>json<EnergySimulationRun>(`/api/energy/projects/${id}/simulations`,send('POST',{time_limit_seconds:30,...request}))
  ,getEnergySimulation:(id:string)=>json<EnergySimulationRun>(`/api/energy/simulations/${id}`)
 }
 
