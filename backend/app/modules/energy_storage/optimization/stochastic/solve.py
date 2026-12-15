@@ -20,9 +20,19 @@ def solve(
         data, commitment_periods, terminal_values_by_scenario,
         continuation_curves_by_scenario,
     )
-    optimizer=SolverFactory("appsi_highs")
-    if not optimizer.available(exception_flag=False): raise RuntimeError("HiGHS is unavailable. Install highspy from backend requirements.")
-    optimizer.config.time_limit=time_limit_seconds;outcome=optimizer.solve(model);termination=outcome.solver.termination_condition
+    optimizer = SolverFactory("appsi_highs")
+    if not optimizer.available(exception_flag=False):
+        raise RuntimeError(
+            "HiGHS is unavailable. Install highspy from backend requirements."
+        )
+    optimizer.config.time_limit = time_limit_seconds
+    # DADP uses a deliberately small objective perturbation to select a
+    # physically useful action when several actions have the same economic
+    # value.  HiGHS' default relative MIP gap can accept a different tied
+    # incumbent, so require a sufficiently tight solve for stable policies.
+    optimizer.config.mip_gap = 1e-9
+    outcome = optimizer.solve(model)
+    termination = outcome.solver.termination_condition
     status={TerminationCondition.optimal:"optimal",TerminationCondition.feasible:"feasible",TerminationCondition.infeasible:"infeasible",TerminationCondition.unbounded:"unbounded",TerminationCondition.maxTimeLimit:"time_limit"}.get(termination,"error")
     runtime=time.perf_counter()-started;diagnostics={"solver":"HiGHS","termination_condition":str(termination),"solver_status":str(outcome.solver.status)}
     if status in {"infeasible","unbounded","error"}:

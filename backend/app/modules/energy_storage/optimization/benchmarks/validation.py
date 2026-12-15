@@ -12,6 +12,7 @@ import csv
 import json
 import random
 from dataclasses import asdict, dataclass
+from datetime import datetime
 from math import sqrt
 from pathlib import Path
 from statistics import median, stdev
@@ -302,6 +303,10 @@ def _validation_project(
         id=f"dadp-validation-{case_id}",
         name=f"Bayesian DADP validation {case_id}",
         description="Seeded research-only two-storage validation case.",
+        # Keep every field of a seeded research case reproducible.  The
+        # default project timestamp is the current time, which made otherwise
+        # identical cases compare differently on platforms with fine clocks.
+        created_at=datetime(2026, 1, 1),
         number_of_periods=periods,
         interval_hours=1.0,
         currency="EUR",
