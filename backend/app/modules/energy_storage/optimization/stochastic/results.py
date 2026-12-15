@@ -20,6 +20,7 @@ def extract_result(
     solver_diagnostics,
     terminal_values_by_scenario=None,
     continuation_curves_by_scenario=None,
+    portfolio_cuts_by_scenario=None,
 ):
     hours = data.interval_hours
     storages = {storage.id: storage for storage in data.storages}
@@ -41,6 +42,19 @@ def extract_result(
             * value(model.continuation_weight[s, a, index])
             for index in range(len(curve["energy_grid_mwh"]))
         )
+
+    def total_continuation_cost(s):
+        if portfolio_cuts_by_scenario is not None:
+            return value(model.portfolio_continuation_cost[s])
+        return sum(continuation_cost(s, a) for a in model.STORAGES)
+
+    def continuation_value_by_storage(s):
+        values = {a: -continuation_cost(s, a) for a in model.STORAGES}
+        if portfolio_cuts_by_scenario is not None:
+            reference = next(iter(model.STORAGES))
+            base_cost = sum(continuation_cost(s, a) for a in model.STORAGES)
+            values[reference] -= total_continuation_cost(s) - base_cost
+        return values
     periods = []
     for t in range(data.number_of_periods):
         dispatches = [StoragePeriodResult(
@@ -71,8 +85,8 @@ def extract_result(
     spillage = sum(probabilities[s] * sum(value(model.spilled_inflow_mwh[s, a, t]) * data.spill_penalty_per_mwh for a in model.STORAGES for t in model.PERIODS) for s in scenarios)
     if continuation_curves_by_scenario is not None:
         expected_terminal_value_by_storage = {
-            a: -sum(
-                probabilities[s] * continuation_cost(s, a)
+            a: sum(
+                probabilities[s] * continuation_value_by_storage(s)[a]
                 for s in scenarios
             )
             for a in model.STORAGES
@@ -94,10 +108,7 @@ def extract_result(
         terminal_energy_by_storage = {a: value(model.stored_energy_mwh[sid, a, data.number_of_periods]) for a in model.STORAGES}
         spill_by_storage = {a: sum(value(model.spilled_inflow_mwh[sid, a, t]) for t in model.PERIODS) for a in model.STORAGES}
         terminal_value_by_storage = (
-            {
-                a: -continuation_cost(sid, a)
-                for a in model.STORAGES
-            }
+            continuation_value_by_storage(sid)
             if continuation_curves_by_scenario is not None
             else {
                 a: terminal_energy_by_storage[a] * terminal_value(sid, a)
@@ -129,9 +140,19 @@ def extract_result(
             }
         ),
         "continuation_value_structure": (
-            "scenario-specific piecewise linear curves"
+            "scenario-specific piecewise linear curves with portfolio recourse cuts"
+            if portfolio_cuts_by_scenario is not None
+            else "scenario-specific piecewise linear curves"
             if continuation_curves_by_scenario is not None
             else "linear terminal energy credit"
+        ),
+        "portfolio_continuation_cut_count_by_scenario": (
+            {
+                scenario_id: len(cuts)
+                for scenario_id, cuts in portfolio_cuts_by_scenario.items()
+            }
+            if portfolio_cuts_by_scenario is not None
+            else {}
         ),
     }
     return EnergyOptimizationResult(status=status, objective_value=value(model.minimize_expected_total_system_cost), solver_runtime_seconds=runtime, periods=periods, costs=costs, total_unserved_mwh=sum(p.unserved_energy_mwh for p in periods), renewable_curtailment_mwh=sum(p.renewable_curtailment_mwh for p in periods), total_spilled_inflow_mwh=sum(p.spilled_inflow_mwh for p in periods), planning_mode=EnergyPlanningMode.stochastic, recommended_action=action, scenario_performance=performance, diagnostics=diagnostics)

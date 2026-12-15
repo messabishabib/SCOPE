@@ -1,6 +1,14 @@
 """Optional piecewise continuation values for a stochastic dispatch model."""
 
-from pyomo.environ import Binary, ConstraintList, Expression, NonNegativeReals, Set, Var
+from pyomo.environ import (
+    Binary,
+    ConstraintList,
+    Expression,
+    NonNegativeReals,
+    Reals,
+    Set,
+    Var,
+)
 
 
 def add_piecewise_continuation(model, curves_by_scenario) -> None:
@@ -87,3 +95,34 @@ def add_piecewise_continuation(model, curves_by_scenario) -> None:
             for index in range(len(curves_by_scenario[s][a]["energy_grid_mwh"]))
         ),
     )
+
+
+def add_portfolio_continuation(model, cuts_by_scenario) -> None:
+    """Form an SDDP-style lower envelope from portfolio LP cuts.
+
+    When cuts are available they replace the separable terminal expression in
+    the online objective.  Taking a maximum with that expression is invalid:
+    the separable approximation is not a supporting cut of the coupled value
+    function and can dominate precisely where shared scarcity matters.
+    """
+    model.portfolio_continuation_cost = Var(model.SCENARIOS, domain=Reals)
+    model.portfolio_continuation_cuts = ConstraintList()
+    for scenario_id in model.SCENARIOS:
+        cuts = cuts_by_scenario.get(scenario_id, ())
+        if not cuts:
+            raise ValueError(
+                f"portfolio continuation requires a cut for scenario {scenario_id}"
+            )
+        for cut in cuts:
+            coefficients = cut["coefficient_eur_per_mwh_by_storage"]
+            model.portfolio_continuation_cuts.add(
+                model.portfolio_continuation_cost[scenario_id]
+                >= cut["intercept_eur"]
+                + sum(
+                    coefficients[storage_id]
+                    * model.stored_energy_mwh[
+                        scenario_id, storage_id, max(model.STATE_PERIODS)
+                    ]
+                    for storage_id in model.STORAGES
+                )
+            )

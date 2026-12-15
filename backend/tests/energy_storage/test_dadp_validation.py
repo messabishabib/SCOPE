@@ -23,9 +23,9 @@ def test_seeded_validation_cases_are_reproducible():
 def test_research_harness_compares_dadp_with_exact_paths_and_exports(tmp_path):
     case = generate_validation_cases([0])[0]
     report = run_validation([case], ValidationSettings(
-        dadp_state_grid_points=9,
+        dadp_state_grid_points=17,
         dadp_action_grid_points=9,
-        coordination_iterations=12,
+        coordination_iterations=80,
         include_operational_baselines=False,
     ))
 
@@ -37,6 +37,7 @@ def test_research_harness_compares_dadp_with_exact_paths_and_exports(tmp_path):
         JOINT_DP, DADP_COORDINATED, DADP_ZERO_COORDINATION,
     }
     assert report.acceptance.comparable_path_count == 2
+    assert report.acceptance.passed
     assert max(row.maximum_physical_residual_mwh for row in report.path_results) <= 1e-8
     assert all(row.excess_cost_percent >= 0 for row in report.path_results)
     assert all(
@@ -55,6 +56,6 @@ def test_research_harness_compares_dadp_with_exact_paths_and_exports(tmp_path):
     csv_path = report.write_csv(tmp_path / "paths.csv")
     payload = json.loads(json_path.read_text(encoding="utf-8"))
 
-    assert payload["settings"]["coordination_iterations"] == 12
+    assert payload["settings"]["coordination_iterations"] == 80
     assert len(payload["path_results"]) == 6
     assert csv_path.read_text(encoding="utf-8").startswith("case_id,seed,scenario_id")

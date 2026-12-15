@@ -10,6 +10,7 @@ def define_expected_cost_objective(
     probabilities,
     terminal_values_by_scenario=None,
     continuation_curves_by_scenario=None,
+    portfolio_cuts_by_scenario=None,
 ) -> None:
     hours = data.interval_hours
     storages = {storage.id: storage for storage in data.storages}
@@ -23,7 +24,12 @@ def define_expected_cost_objective(
             + sum(m.spilled_inflow_mwh[s, a, t] for a in m.STORAGES) * data.spill_penalty_per_mwh
             for t in m.PERIODS)
         if continuation_curves_by_scenario is not None:
-            return operations + m.continuation_cost[s]
+            continuation = (
+                m.portfolio_continuation_cost[s]
+                if portfolio_cuts_by_scenario is not None
+                else m.continuation_cost[s]
+            )
+            return operations + continuation
         return operations - sum(
             m.stored_energy_mwh[s, a, data.number_of_periods]
             * (

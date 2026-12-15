@@ -53,6 +53,9 @@ class BayesianDADPPolicy:
             period + 1, current_energies_mwh
         )
         continuation_curves_by_scenario = self.values.continuation_curves(period + 1)
+        portfolio_cuts_by_scenario = self.values.portfolio_cuts(
+            self.project, period + 1
+        )
         continuation_targets = self.values.continuation_targets(
             period + 1, self.probabilities
         )
@@ -92,13 +95,18 @@ class BayesianDADPPolicy:
         }
         one_period = _one_period_project(
             self.project, period, current_energies_mwh,
-            self.probabilities, continuation_targets,
+            self.probabilities,
+            # Ergodic targets are useful guardrails for separable curves, but
+            # they can truncate a coupled scarcity cut's preferred portfolio
+            # allocation.  The cut envelope already supplies that guardrail.
+            {} if portfolio_cuts_by_scenario is not None else continuation_targets,
         )
         result = solve_stochastic(
             one_period,
             time_limit_seconds,
             commitment_periods=1,
             continuation_curves_by_scenario=continuation_curves_by_scenario,
+            portfolio_cuts_by_scenario=portfolio_cuts_by_scenario,
         )
         result.planning_mode = EnergyPlanningMode.bayesian_dadp
         result.start_period = period
@@ -126,6 +134,14 @@ class BayesianDADPPolicy:
             "continuation_value_per_mwh_by_storage": continuation_values,
             "continuation_value_per_mwh_by_scenario": continuation_values_by_scenario,
             "continuation_value_approximation": "scenario-specific piecewise linear value curves",
+            "portfolio_scarcity_cuts": (
+                {
+                    scenario_id: len(cuts)
+                    for scenario_id, cuts in portfolio_cuts_by_scenario.items()
+                }
+                if portfolio_cuts_by_scenario is not None
+                else {}
+            ),
             "dadp_state_grid_points": self.values.state_grid_points,
             "dadp_action_grid_points": self.values.action_grid_points,
             "dadp_coordination_iterations": self.values.coordination_iterations,

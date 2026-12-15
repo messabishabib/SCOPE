@@ -15,10 +15,12 @@ def solve(
     *,
     terminal_values_by_scenario=None,
     continuation_curves_by_scenario=None,
+    portfolio_cuts_by_scenario=None,
 ):
     started=time.perf_counter();model,scenarios,probabilities=build_model(
         data, commitment_periods, terminal_values_by_scenario,
         continuation_curves_by_scenario,
+        portfolio_cuts_by_scenario,
     )
     optimizer = SolverFactory("appsi_highs")
     if not optimizer.available(exception_flag=False):
@@ -41,4 +43,5 @@ def solve(
     return extract_result(
         model,data,scenarios,probabilities,status,runtime,commitment_periods,diagnostics,
         terminal_values_by_scenario, continuation_curves_by_scenario,
+        portfolio_cuts_by_scenario,
     )

@@ -1,6 +1,6 @@
 from pyomo.environ import ConcreteModel, RangeSet, Set
 
-from .continuation import add_piecewise_continuation
+from .continuation import add_piecewise_continuation, add_portfolio_continuation
 from .constraints import add_energy_balance_constraints, add_nonanticipativity_constraints, add_operating_constraints, add_storage_constraints
 from .objective import define_expected_cost_objective
 from .variables import declare_decision_variables
@@ -18,6 +18,7 @@ def build_model(
     commitment_periods: int = 1,
     terminal_values_by_scenario=None,
     continuation_curves_by_scenario=None,
+    portfolio_cuts_by_scenario=None,
 ):
     if not data.scenarios:
         raise ValueError("Stochastic energy planning requires at least one scenario")
@@ -36,6 +37,10 @@ def build_model(
     add_nonanticipativity_constraints(model, scenario_ids, commitment_periods)
     if continuation_curves_by_scenario is not None:
         add_piecewise_continuation(model, continuation_curves_by_scenario)
+    if portfolio_cuts_by_scenario is not None:
+        if continuation_curves_by_scenario is None:
+            raise ValueError("portfolio cuts require continuation curves")
+        add_portfolio_continuation(model, portfolio_cuts_by_scenario)
     define_expected_cost_objective(
         model,
         data,
@@ -43,6 +48,7 @@ def build_model(
         probabilities,
         terminal_values_by_scenario,
         continuation_curves_by_scenario,
+        portfolio_cuts_by_scenario,
     )
     return model, scenarios, probabilities
 

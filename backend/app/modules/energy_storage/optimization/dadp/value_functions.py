@@ -14,6 +14,7 @@ import numpy as np
 
 from ...schemas import EnergyProject, StorageAsset
 from .coordination import learn_coordination
+from .scarcity_cuts import PortfolioValueCut, train_portfolio_cuts
 
 
 @dataclass(frozen=True)
@@ -45,9 +46,47 @@ class DADPValueLibrary:
     target_energy_by_stage: dict[str, dict[str, list[float]]]
     dual_lower_bounds: dict[str, float]
     maximum_balance_residual_mwh: dict[str, float]
+    portfolio_cuts_by_scenario_and_stage: dict[
+        str, dict[int, tuple[PortfolioValueCut, ...]]
+    ]
     state_grid_points: int
     action_grid_points: int
     coordination_iterations: int
+
+    def portfolio_cuts(
+        self, project: EnergyProject, stage: int
+    ) -> dict[str, list[dict[str, object]]] | None:
+        if (
+            len(project.storages) > 1
+            and self.coordination_iterations > 0
+            and 1 <= stage < project.number_of_periods
+        ):
+            for scenario in project.scenarios:
+                scenario_stages = self.portfolio_cuts_by_scenario_and_stage.setdefault(
+                    scenario.id, {}
+                )
+                if stage not in scenario_stages:
+                    scenario_stages.update(
+                        train_portfolio_cuts(
+                            project,
+                            scenario,
+                            self.target_energy_by_stage[scenario.id],
+                            {
+                                stage: sum(
+                                    self.functions[(storage.id, scenario.id)].value(
+                                        stage, storage.energy_capacity_mwh
+                                    )
+                                    for storage in project.storages
+                                )
+                            },
+                            stages=(stage,),
+                        )
+                    )
+        cuts = {
+            scenario_id: [cut.as_model_data() for cut in stages.get(stage, ())]
+            for scenario_id, stages in self.portfolio_cuts_by_scenario_and_stage.items()
+        }
+        return cuts if any(cuts.values()) else None
 
     def continuation_values(
         self,
@@ -134,6 +173,7 @@ def train_value_library(
     targets: dict[str, dict[str, list[float]]] = {}
     lower_bounds: dict[str, float] = {}
     residuals: dict[str, float] = {}
+    portfolio_cuts: dict[str, dict[int, tuple[PortfolioValueCut, ...]]] = {}
     for scenario in project.scenarios:
         if len(project.storages) > 1 and coordination_iterations > 0:
             coordination = learn_coordination(
@@ -166,7 +206,7 @@ def train_value_library(
                 state_grid_points, action_grid_points,
             )
     return DADPValueLibrary(
-        functions, prices, targets, lower_bounds, residuals,
+        functions, prices, targets, lower_bounds, residuals, portfolio_cuts,
         state_grid_points, action_grid_points, coordination_iterations,
     )
 
