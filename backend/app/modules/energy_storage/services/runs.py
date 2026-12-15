@@ -1,7 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
-from ..optimization.dadp import solve as solve_dadp
 from ..optimization.solve import solve as solve_deterministic
 from ..optimization.stochastic.solve import solve as solve_stochastic
 from ..schemas import EnergyOptimizationRequest, EnergyOptimizationRun, EnergyPlanningMode, EnergyProject, EnergyRecommendedAction, StorageRecommendedAction
@@ -11,7 +10,7 @@ energy_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="energy-s
 
 
 def start_energy_run(project: EnergyProject, request: EnergyOptimizationRequest) -> EnergyOptimizationRun:
-    planning_project = project if request.mode == EnergyPlanningMode.bayesian_dadp else prepare_rolling_project(project, request)
+    planning_project = prepare_rolling_project(project, request)
     run = EnergyOptimizationRun(project_id=project.id, input_snapshot={"project": planning_project.model_dump(mode="json"), "request": request.model_dump(mode="json")})
     energy_repository.save_run(run)
 
@@ -20,27 +19,8 @@ def start_energy_run(project: EnergyProject, request: EnergyOptimizationRequest)
         active.status = "running"
         energy_repository.save_run(active)
         try:
-            if request.mode == EnergyPlanningMode.bayesian_dadp:
-                current_energies = resolve_current_energies(
-                    project, request.current_energy_mwh, request.current_energy_mwh_by_storage
-                )
-                active.result = solve_dadp(
-                    project,
-                    request.current_period,
-                    current_energies,
-                    probabilities=request.scenario_probabilities,
-                    time_limit_seconds=request.time_limit_seconds,
-                    state_grid_points=request.dadp_state_grid_points,
-                    action_grid_points=request.dadp_action_grid_points,
-                    coordination_iterations=request.dadp_coordination_iterations,
-                    observation_std_fraction=request.bayesian_observation_std_fraction,
-                )
-            elif request.mode == EnergyPlanningMode.stochastic:
-                active.result = solve_stochastic(
-                    planning_project, request.time_limit_seconds, request.commitment_periods
-                )
-            else:
-                active.result = solve_deterministic(planning_project, request.time_limit_seconds)
+            active.result = (solve_stochastic(planning_project, request.time_limit_seconds, request.commitment_periods)
+                             if request.mode == EnergyPlanningMode.stochastic else solve_deterministic(planning_project, request.time_limit_seconds))
             active.result.start_period = request.current_period
             if active.result.periods and active.result.recommended_action is None:
                 first = active.result.periods[0]

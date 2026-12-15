@@ -37,7 +37,6 @@ class StorageAsset(BaseModel):
 class EnergyPlanningMode(str, Enum):
     deterministic = "deterministic"
     stochastic = "stochastic"
-    bayesian_dadp = "bayesian_dadp"
 
 
 class EnergyScenario(BaseModel):
@@ -168,11 +167,6 @@ class EnergyOptimizationRequest(BaseModel):
     current_energy_mwh_by_storage: dict[str, float] | None = None
     lookahead_periods: int | None = Field(default=None, ge=1)
     commitment_periods: int = Field(default=1, ge=1)
-    scenario_probabilities: dict[str, float] | None = None
-    dadp_state_grid_points: int = Field(default=21, ge=5, le=201)
-    dadp_action_grid_points: int = Field(default=11, ge=3, le=101)
-    dadp_coordination_iterations: int = Field(default=80, ge=0, le=1000)
-    bayesian_observation_std_fraction: float = Field(default=0.10, gt=0, le=2)
 
 
 class StoragePeriodResult(BaseModel):
@@ -289,10 +283,6 @@ class EnergySimulationRequest(BaseModel):
     lookahead_periods: int = Field(default=12, ge=1)
     commitment_periods: int = Field(default=1, ge=1)
     time_limit_seconds: int = Field(default=30, ge=1, le=3600)
-    dadp_state_grid_points: int = Field(default=21, ge=5, le=201)
-    dadp_action_grid_points: int = Field(default=11, ge=3, le=101)
-    dadp_coordination_iterations: int = Field(default=80, ge=0, le=1000)
-    bayesian_observation_std_fraction: float = Field(default=0.10, gt=0, le=2)
 
     @model_validator(mode="after")
     def validate_policies(self):
@@ -339,7 +329,6 @@ class EnergySimulationStep(BaseModel):
     unserved_energy_mwh: float = 0
     renewable_curtailment_mwh: float = 0
     period_cost: float
-    scenario_probabilities: dict[str, float] = Field(default_factory=dict)
     storage_steps: list[StorageSimulationStep] = Field(default_factory=list)
 
 

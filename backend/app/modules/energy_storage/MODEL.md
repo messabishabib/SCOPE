@@ -180,72 +180,6 @@ At a new decision epoch, the API accepts the current absolute period, observed s
 
 Only the immediate action is intended for implementation. The optimizer should be called again after the next state and forecasts become available.
 
-## Bayesian DADP policy
-
-The experimental `bayesian_dadp` strategy replaces repeated long look-ahead solves with scenario- and asset-specific continuation values. Each asset is trained independently on a one-dimensional energy grid using a deterministic coordination-price process. Online Bayesian inference updates the probability of the configured persistent scenarios from observed demand, renewable output, import price, and asset inflows.
-
-At stage `t`, the posterior weights scenario-specific operating and
-continuation costs:
-
-```text
-min over common storage action u and scenario recourse r[w]
-    sum over w probability[t,w] * (C[t,w](u,r[w]) + sum over a V[t+1,a,w](E'[w,a]))
-```
-
-Demand, renewable output, prices, availability, grid recourse, shortage,
-spillage, and next energy remain scenario-specific. Charge/discharge and mode
-decisions are shared across the active branches. Each trained value table is
-embedded as an adjacent-segment piecewise-linear continuation function. The
-decomposed values guide the decision but do not independently dispatch the
-assets.
-
-The scenario-adjusted grid import price initializes a projected subgradient
-method for the relaxed shared balance. The latter half of the dual iterations
-is averaged to recover per-asset energy targets, resolving linear-subproblem
-indifference and limiting double-counted future service. Diagnostics expose the
-learned price process, scenario dual lower bounds, averaged balance residuals,
-and targets. `dadp_coordination_iterations=0` retains the original baseline.
-Stronger coordination approximations and statistical upper bounds remain
-research milestones. See `docs/bayesian-dadp-design.md` for the algorithm
-contract and validation sequence.
-
-### Two-asset joint-DP benchmark
-
-`optimization/benchmarks/joint_dp.py` is a research-only centralized benchmark.
-It retains both asset energy levels and the finite-scenario belief in one state,
-then enumerates every feasible joint action. Scenarios with identical current
-observations remain pooled; distinguishable deterministic observations produce
-an exact Bayesian conditioning step. The result is exact on its configured
-finite energy grid and observation model, not for the continuous problem.
-
-On the three-period reservoir/battery sanity case, Bayesian DADP matches the 9
-by 9 joint-DP benchmark on both configured realized paths. When future demand
-is reduced below combined storage capability, the zero-iteration baseline has
-a EUR 121.20 (25.9%) gap. Eighty projected dual iterations recover the joint-DP
-policy and leave a EUR 0.20 gap between the Lagrangian lower bound and feasible
-policy cost. The benchmark is intentionally not exposed as an API planning mode
-because its state space grows multiplicatively and exists to measure this
-approximation error.
-
-### Out-of-sample validation harness
-
-`optimization/benchmarks/validation.py` is a research-only seeded evaluator.
-It varies demand relative to storage capacity, efficiencies, stress priors and
-prices, grid congestion, likelihood width, and observation noise. Exact joint
-DP, coordinated and zero-iteration DADP, stochastic rolling, and deterministic
-rolling policies are evaluated on matched realized paths. JSON and CSV reports
-include case-level expected gaps with 95% confidence intervals, path-level
-median and 95th-percentile excess cost, offline and online runtime, physical
-residuals and limit violations, coordination residuals, and dual bounds.
-
-The corrected six-seed gate still fails: noiseless median excess cost is
-12.28% and the noiseless 95th percentile is 204.89%, with physical residuals
-below tolerance. Explicit branching removes the former posterior-mean failure.
-The remaining dominant case undercharges because the separable projected-dual
-value approximation undervalues future scarcity under a binding grid limit.
-The next algorithmic work is stronger coordination/value approximation, not a
-change to Bayesian weighting or additional storage physics.
-
 ## Closed-loop simulation
 
 The simulation is an evaluator around the optimization models; it is not an additional optimization formulation. For each policy and period it executes this loop:
@@ -256,7 +190,7 @@ observed state -> optimize the look-ahead -> retain the first action
 -> apply physical limits -> balance with the grid -> update stored energy
 ```
 
-Deterministic, stochastic, and Bayesian-DADP policies are evaluated on the same selected realized scenario. This is essential for a fair comparison. The first two reoptimize a rolling look-ahead; Bayesian DADP executes a learned continuation-value policy and updates its scenario beliefs after every observation.
+Both deterministic and stochastic policies are evaluated on the same selected realized scenario. This is essential for a fair comparison.
 
 ### Physical state transition during simulation
 

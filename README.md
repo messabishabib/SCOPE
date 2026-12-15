@@ -24,7 +24,7 @@ The current release contains two independent decision workspaces:
 | Workspace | Decision | Methods |
 | --- | --- | --- |
 | Capacity planning | Which resources should be activated or expanded, and when? | Deterministic MILP, two-stage stochastic optimization, risk-aware and worst-case modes |
-| Energy storage | How should a portfolio of storage assets charge, discharge, and interact with the grid? | Deterministic dispatch, scenario-based stochastic dispatch, experimental Bayesian DADP, closed-loop simulation |
+| Energy storage | How should a portfolio of storage assets charge, discharge, and interact with the grid? | Deterministic dispatch, scenario-based stochastic dispatch, rolling-horizon control, closed-loop simulation |
 
 ## Why this project
 
@@ -48,7 +48,6 @@ SCOPE is designed as both a working application and a transparent research artif
 - [Scientific article and roadmap](docs/energy-storage-model-and-roadmap.md)
 - [Publication-ready PDF](docs/energy-storage-model-and-roadmap.pdf)
 - [Energy-storage mathematical formulation](backend/app/modules/energy_storage/MODEL.md)
-- [Bayesian DADP controller design](docs/bayesian-dadp-design.md)
 - [Software architecture](docs/architecture.md)
 
 ## Project layout
@@ -139,13 +138,11 @@ The maintained source is `docs/energy-storage-model-and-roadmap.md`; the command
 
 ## Current boundaries
 
-The current release supports deterministic what-if runs, expected-cost two-stage planning, a blended risk-aware objective, finite-scenario worst-case protection, deterministic and stochastic multi-storage dispatch, asset-specific natural inflows and optimized spillage by scenario, time-varying grid capacity and outage profiles, asset-specific terminal energy values, rolling-horizon execution, an experimental Bayesian-DADP controller with projected dual-price learning, primal recovery, posterior-weighted scenario branches, and piecewise continuation values, closed-loop policy simulation, and a seeded joint-DP/DADP validation harness with JSON/CSV reports. The DADP tail-gap gate still fails under rare binding-grid stress because the separable coordination approximation can undervalue future scarcity, so the controller remains experimental. General DADP convergence guarantees, calibrated large-sample statistical bounds, SDDP, Excel import/export, authentication, and production-grade distributed jobs are not implemented. Unsupported minimum activation duration is rejected clearly during validation.
+The current release supports deterministic what-if runs, expected-cost two-stage planning, a blended risk-aware objective, finite-scenario worst-case protection, deterministic and stochastic multi-storage dispatch, asset-specific natural inflows and optimized spillage by scenario, time-varying grid capacity and outage profiles, asset-specific terminal energy values, rolling-horizon execution, and closed-loop policy simulation. ADP/SDDP, Excel import/export, authentication, and production-grade distributed jobs are not implemented. Unsupported minimum activation duration is rejected clearly during validation.
 
 ## Roadmap
 
-The operational MILP baseline is frozen after the asset-specific terminal-value milestone. The active research direction is Bayesian dual approximate dynamic programming: scenario-specific asset value functions, online Bayesian learning, and a coordinated short-term MILP. Additional operational physics is deferred unless a study requires it. The maintained [scientific roadmap](docs/energy-storage-model-and-roadmap.md#development-roadmap) and [controller design](docs/bayesian-dadp-design.md) record the validation path.
-
-Run the research validation sweep from `backend/` with `python scripts/validate_bayesian_dadp.py --json ..\work\dadp-validation.json --csv ..\work\dadp-validation.csv`.
+The asset-specific terminal-value milestone is complete. The next energy-model milestone adds self-discharge, charge/discharge availability, and optional ramp limits. Later milestones cover degradation, risk measures such as CVaR, multistage scenario trees, and hybrid SDDP/MILP approaches. The maintained [scientific roadmap](docs/energy-storage-model-and-roadmap.md#development-roadmap) records the rationale and validation criteria for each upgrade.
 
 ## License
 
