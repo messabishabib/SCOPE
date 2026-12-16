@@ -23,7 +23,7 @@ The current release contains two independent decision workspaces:
 
 | Workspace | Decision | Methods |
 | --- | --- | --- |
-| Capacity planning | Which resources should be activated or expanded, and when? | Deterministic MILP, two-stage stochastic optimization, risk-aware and worst-case modes |
+| Capacity planning | Placeholder for a future strategic-planning product | Prototype deterministic, stochastic, risk-aware, and worst-case modes |
 | Energy storage | How should a portfolio of storage assets charge, discharge, and interact with the grid? | Deterministic dispatch, scenario-based stochastic dispatch, experimental Bayesian DADP, closed-loop simulation |
 
 ## Why this project
@@ -38,18 +38,17 @@ SCOPE is designed as both a working application and a transparent research artif
 - Explicit nonanticipativity for scenario-based decisions before uncertainty is revealed
 - Rolling-horizon reoptimization from the observed physical state
 - Closed-loop comparison of deterministic and stochastic policies on the same realized path
-- Strategic capacity planning with expansion, activation, lead-time, compatibility, budget, and shortage constraints
+- Capacity-planning placeholder with prototype expansion and activation workflows
 - Reproducible run snapshots, persisted results, CSV export, and solver diagnostics
 - React decision dashboard, FastAPI service, SQLite persistence, and Docker-based startup
 - Scientific model documentation with equations, limitations, validation guidance, and an upgrade roadmap
 
-## Model documentation
+## Documentation
 
-- [Scientific article and roadmap](docs/energy-storage-model-and-roadmap.md)
-- [Publication-ready PDF](docs/energy-storage-model-and-roadmap.pdf)
-- [Energy-storage mathematical formulation](backend/app/modules/energy_storage/MODEL.md)
-- [Bayesian DADP controller design](docs/bayesian-dadp-design.md)
-- [Software architecture](docs/architecture.md)
+Start at the [SCOPE documentation home](docs/README.md). It explains the
+project in plain language and organizes every specialist page by category and
+source of truth. This keeps setup, architecture, implemented equations,
+research results, and future plans from being repeated across documents.
 
 ## Project layout
 
@@ -139,13 +138,41 @@ The maintained source is `docs/energy-storage-model-and-roadmap.md`; the command
 
 ## Current boundaries
 
-The current release supports deterministic what-if runs, expected-cost two-stage planning, a blended risk-aware objective, finite-scenario worst-case protection, deterministic and stochastic multi-storage dispatch, asset-specific natural inflows and optimized spillage by scenario, time-varying grid capacity and outage profiles, asset-specific terminal energy values, rolling-horizon execution, an experimental Bayesian-DADP controller with projected dual-price learning, primal recovery, posterior-weighted scenario branches, piecewise continuation values, and stage-lazy portfolio scarcity cuts, closed-loop policy simulation, and a seeded joint-DP/DADP validation harness with JSON/CSV reports. The corrected six-seed noiseless gate passes after adding LP-recourse cuts for binding-grid scarcity, but the controller remains experimental pending a larger calibrated sample and general convergence evidence. Full iterative SDDP, Excel import/export, authentication, and production-grade distributed jobs are not implemented. Unsupported minimum activation duration is rejected clearly during validation.
+Stable energy capabilities include:
+
+- deterministic and scenario-based multi-storage dispatch;
+- grid limits, deratings, outages, natural inflows, spillage, and terminal values;
+- rolling execution, closed-loop simulation, persisted runs, and CSV export.
+
+Bayesian DADP is an experimental research controller. It passes the present
+two-asset, three-period calibration and holdout tests against a centralized
+benchmark receiving the same information. Longer horizons, larger portfolios,
+and likelihood estimation from real forecast errors are not yet validated.
+
+Full iterative SDDP, Excel import/export, authentication, and production-grade
+distributed jobs are not implemented.
 
 ## Roadmap
 
-The operational MILP baseline is frozen after the asset-specific terminal-value milestone. The active research direction is Bayesian dual approximate dynamic programming: scenario-specific asset value functions, online Bayesian learning, and a coordinated short-term MILP. Additional operational physics is deferred unless a study requires it. The maintained [scientific roadmap](docs/energy-storage-model-and-roadmap.md#development-roadmap) and [controller design](docs/bayesian-dadp-design.md) record the validation path.
+The operational MILP baseline is frozen so the active research can focus on
+dynamic programming. The immediate next step is longer-horizon Bayesian-DADP
+validation, followed by larger storage portfolios. The
+[scientific roadmap](docs/energy-storage-model-and-roadmap.md#development-roadmap)
+records the detailed sequence.
 
-Run the research validation sweep from `backend/` with `python scripts/validate_bayesian_dadp.py --json ..\work\dadp-validation.json --csv ..\work\dadp-validation.csv`.
+The maintained 100-case research gate is:
+
+```powershell
+cd backend
+python scripts/validate_bayesian_dadp.py `
+  --seed-count 100 `
+  --skip-zero-coordination `
+  --skip-operational-baselines `
+  --benchmark-quadrature-points 5
+```
+
+The [Bayesian DADP design](docs/bayesian-dadp-design.md#seeded-out-of-sample-validation-harness)
+documents holdout, misspecification, export, and convergence options.
 
 ## License
 

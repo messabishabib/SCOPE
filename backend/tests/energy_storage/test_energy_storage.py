@@ -621,6 +621,22 @@ def test_bayesian_update_moves_probability_toward_matching_scenario():
     assert posterior["low"] < .001
 
 
+def test_bayesian_likelihood_uses_common_base_forecast_noise_scale():
+    source = bayesian_dadp_project()
+
+    posterior = update_probabilities(
+        source,
+        normalized_probabilities(source),
+        0,
+        observed_demand_mwh=15,
+        observed_renewable_mwh=0,
+        observed_import_price_per_mwh=10,
+        observation_std_fraction=.1,
+    )
+
+    assert posterior == pytest.approx({"low": .5, "high": .5})
+
+
 def test_bayesian_update_can_learn_from_asset_inflow():
     source = bayesian_dadp_project()
     source.scenarios[1].demand_multiplier = [1, 1]

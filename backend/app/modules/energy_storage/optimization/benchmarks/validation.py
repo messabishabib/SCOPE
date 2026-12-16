@@ -13,7 +13,7 @@ import json
 import random
 from dataclasses import asdict, dataclass
 from datetime import datetime
-from math import sqrt
+from math import log, sqrt
 from pathlib import Path
 from statistics import median, stdev
 from time import perf_counter
@@ -34,10 +34,15 @@ from ...services.simulation import (
 )
 from ..dadp import BayesianDADPPolicy
 from ..dadp.beliefs import normalized_probabilities
-from .joint_dp import TwoAssetJointDPBenchmark
+from .joint_dp import (
+    JointDPObservation,
+    NoisyTwoAssetJointDPBenchmark,
+    TwoAssetJointDPBenchmark,
+)
 
 
 JOINT_DP = "joint_dp"
+JOINT_DP_MATCHED_INFORMATION = "joint_dp_matched_information"
 DADP_COORDINATED = "dadp_coordinated"
 DADP_ZERO_COORDINATION = "dadp_zero_coordination"
 STOCHASTIC_ROLLING = "stochastic_rolling"
@@ -52,15 +57,17 @@ class ValidationCase:
     parameters: dict[str, float | int | str | None]
     observation_noise_std_fraction: float = 0.0
     belief_std_fraction: float = 0.10
-    exact_state_grid_points: int = 9
 
 
 @dataclass(frozen=True)
 class ValidationSettings:
+    benchmark_state_grid_points: int = 9
+    benchmark_quadrature_points: int = 5
     dadp_state_grid_points: int = 17
     dadp_action_grid_points: int = 9
     coordination_iterations: int = 80
     time_limit_seconds: int = 30
+    include_zero_coordination: bool = True
     include_operational_baselines: bool = True
 
 
@@ -82,6 +89,11 @@ class PathValidationResult:
     total_unserved_mwh: float
     observation_noise_std_fraction: float
     exact_information_comparable: bool
+    matched_information_comparable: bool
+    reference_policy: str
+    final_true_scenario_probability: float | None = None
+    mean_posterior_brier_score: float | None = None
+    mean_posterior_log_loss: float | None = None
     coordination_balance_residual_mwh: float | None = None
     dual_lower_bound_eur: float | None = None
     exact_to_dual_bound_gap_eur: float | None = None
@@ -103,6 +115,9 @@ class PolicyValidationSummary:
     maximum_coordination_balance_residual_mwh: float | None
     mean_offline_training_seconds: float
     mean_online_solver_seconds: float
+    mean_final_true_scenario_probability: float | None
+    mean_posterior_brier_score: float | None
+    mean_posterior_log_loss: float | None
 
 
 @dataclass(frozen=True)
@@ -120,11 +135,26 @@ class AcceptanceAssessment:
 
 
 @dataclass(frozen=True)
+class StratumValidationSummary:
+    dimension: str
+    value: str
+    case_count: int
+    path_count: int
+    mean_expected_excess_percent: float
+    median_path_excess_percent: float
+    percentile_95_path_excess_percent: float
+    maximum_physical_residual_mwh: float
+    mean_final_true_scenario_probability: float
+    mean_posterior_brier_score: float
+
+
+@dataclass(frozen=True)
 class ValidationReport:
     settings: ValidationSettings
     cases: tuple[dict[str, Any], ...]
     path_results: tuple[PathValidationResult, ...]
     summaries: tuple[PolicyValidationSummary, ...]
+    stratum_summaries: tuple[StratumValidationSummary, ...]
     acceptance: AcceptanceAssessment
 
     def to_dict(self) -> dict[str, Any]:
@@ -133,6 +163,7 @@ class ValidationReport:
             "cases": list(self.cases),
             "path_results": [asdict(item) for item in self.path_results],
             "summaries": [asdict(item) for item in self.summaries],
+            "stratum_summaries": [asdict(item) for item in self.stratum_summaries],
             "acceptance": asdict(self.acceptance),
         }
 
@@ -154,8 +185,63 @@ class ValidationReport:
         return destination
 
 
-def generate_validation_cases(seeds: Iterable[int] = range(6)) -> tuple[ValidationCase, ...]:
-    """Create reproducible exact-benchmark cases from discrete parameter sets."""
+@dataclass(frozen=True)
+class BenchmarkConvergencePoint:
+    case_id: str
+    seed: int
+    state_grid_points: int
+    optimal_expected_cost_eur: float
+    change_from_previous_eur: float | None
+    relative_change_from_previous_percent: float | None
+    runtime_seconds: float
+    path_costs_eur: dict[str, float]
+
+
+@dataclass(frozen=True)
+class BenchmarkConvergenceReport:
+    grid_points: tuple[int, ...]
+    points: tuple[BenchmarkConvergencePoint, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "grid_points": list(self.grid_points),
+            "points": [asdict(item) for item in self.points],
+        }
+
+    def write_json(self, path: str | Path) -> Path:
+        destination = Path(path)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(json.dumps(self.to_dict(), indent=2), encoding="utf-8")
+        return destination
+
+    def write_csv(self, path: str | Path) -> Path:
+        destination = Path(path)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        rows = []
+        for point in self.points:
+            base = asdict(point)
+            path_costs = base.pop("path_costs_eur")
+            for scenario_id, path_cost in path_costs.items():
+                rows.append({**base, "scenario_id": scenario_id, "path_cost_eur": path_cost})
+        with destination.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.DictWriter(handle, fieldnames=list(rows[0]) if rows else [])
+            if rows:
+                writer.writeheader()
+                writer.writerows(rows)
+        return destination
+
+
+def generate_validation_cases(
+    seeds: Iterable[int] = range(6),
+    *,
+    calibrated_beliefs: bool = True,
+) -> tuple[ValidationCase, ...]:
+    """Create reproducible finite-grid benchmark cases from discrete parameters.
+
+    Calibrated cases give the filter the same relative standard deviation used
+    to generate measurements. Set ``calibrated_beliefs=False`` to retain a
+    deliberately misspecified likelihood-width stress test.
+    """
     cases = []
     for seed in seeds:
         rng = random.Random(seed)
@@ -171,7 +257,12 @@ def generate_validation_cases(seeds: Iterable[int] = range(6)) -> tuple[Validati
         leading_indicator = rng.choice([1.25, 1.5, 2.0])
         second_period_price = rng.choice([15.0, 20.0, 30.0])
         observation_noise = (0.0, 0.05, 0.10)[seed % 3]
-        belief_std = rng.choice([0.05, 0.10, 0.20])
+        sampled_belief_std = rng.choice([0.05, 0.10, 0.20])
+        belief_std = (
+            max(observation_noise, 1e-3)
+            if calibrated_beliefs
+            else sampled_belief_std
+        )
         project = _validation_project(
             case_id=f"seed-{seed}",
             future_demand=future_demand,
@@ -197,6 +288,9 @@ def generate_validation_cases(seeds: Iterable[int] = range(6)) -> tuple[Validati
             "second_period_price_per_mwh": second_period_price,
             "observation_noise_std_fraction": observation_noise,
             "belief_std_fraction": belief_std,
+            "belief_calibration": (
+                "matched" if calibrated_beliefs else "misspecified"
+            ),
         }
         cases.append(ValidationCase(
             case_id=f"seed-{seed}",
@@ -226,8 +320,30 @@ def run_validation(
             "seed": case.seed,
             "parameters": dict(case.parameters),
             "scenario_probabilities": normalized_probabilities(case.project),
+            "strata": _case_strata(case),
         })
-        exact_paths, exact_offline_seconds, exact_online_seconds = _exact_paths(case)
+        exact_paths, exact_offline_seconds, exact_online_seconds = _benchmark_paths(
+            case, settings.benchmark_state_grid_points
+        )
+        observation_paths = {
+            scenario.id: _observation_path(case, scenario)
+            for scenario in case.project.scenarios
+        }
+        if case.observation_noise_std_fraction > 0:
+            reference_paths, reference_offline_seconds, reference_online_seconds = (
+                _matched_information_benchmark_paths(
+                    case,
+                    settings.benchmark_state_grid_points,
+                    settings.benchmark_quadrature_points,
+                    observation_paths,
+                )
+            )
+            reference_policy = JOINT_DP_MATCHED_INFORMATION
+        else:
+            reference_paths = exact_paths
+            reference_offline_seconds = exact_offline_seconds
+            reference_online_seconds = exact_online_seconds
+            reference_policy = JOINT_DP
         probabilities = normalized_probabilities(case.project)
         for scenario in case.project.scenarios:
             exact = exact_paths[scenario.id]
@@ -239,12 +355,29 @@ def run_validation(
                 online_seconds=exact_online_seconds[scenario.id],
                 physical_residual=0.0,
                 unserved=_exact_unserved_energy(case.project, scenario, exact),
+                reference_policy=JOINT_DP,
+                matched_information_comparable=(
+                    case.observation_noise_std_fraction == 0.0
+                ),
             ))
+            if reference_policy == JOINT_DP_MATCHED_INFORMATION:
+                matched = reference_paths[scenario.id]
+                rows.append(_path_row(
+                    case, scenario.id, probabilities[scenario.id], reference_policy,
+                    total_cost=matched.total_cost,
+                    exact_cost=matched.total_cost,
+                    offline_seconds=reference_offline_seconds,
+                    online_seconds=reference_online_seconds[scenario.id],
+                    physical_residual=0.0,
+                    unserved=_exact_unserved_energy(case.project, scenario, matched),
+                    reference_policy=reference_policy,
+                    matched_information_comparable=True,
+                ))
 
-        for policy_name, iterations in (
-            (DADP_COORDINATED, settings.coordination_iterations),
-            (DADP_ZERO_COORDINATION, 0),
-        ):
+        dadp_policies = [(DADP_COORDINATED, settings.coordination_iterations)]
+        if settings.include_zero_coordination:
+            dadp_policies.append((DADP_ZERO_COORDINATION, 0))
+        for policy_name, iterations in dadp_policies:
             training_started = perf_counter()
             trained = BayesianDADPPolicy.train(
                 case.project,
@@ -255,8 +388,14 @@ def run_validation(
             )
             training_seconds = perf_counter() - training_started
             for scenario in case.project.scenarios:
-                result = _evaluate_trained_dadp(case, trained, scenario, settings)
-                exact_cost = exact_paths[scenario.id].total_cost
+                result = _evaluate_trained_dadp(
+                    case,
+                    trained,
+                    scenario,
+                    settings,
+                    observation_paths[scenario.id],
+                )
+                exact_cost = reference_paths[scenario.id].total_cost
                 dual_bound = trained.values.dual_lower_bounds.get(scenario.id)
                 rows.append(_path_row(
                     case, scenario.id, probabilities[scenario.id], policy_name,
@@ -268,6 +407,9 @@ def run_validation(
                     unserved=result.total_unserved_mwh,
                     coordination_residual=trained.values.maximum_balance_residual_mwh.get(scenario.id),
                     dual_lower_bound=dual_bound,
+                    posterior_diagnostics=_posterior_diagnostics(result, scenario.id),
+                    reference_policy=reference_policy,
+                    matched_information_comparable=True,
                 ))
 
         if settings.include_operational_baselines:
@@ -280,8 +422,57 @@ def run_validation(
         cases=tuple(case_metadata),
         path_results=tuple(rows),
         summaries=summaries,
+        stratum_summaries=_summarize_strata(rows, case_metadata),
         acceptance=acceptance,
     )
+
+
+def run_benchmark_convergence(
+    cases: Iterable[ValidationCase],
+    grid_points: Iterable[int] = (9, 17, 25),
+) -> BenchmarkConvergenceReport:
+    """Measure finite-grid joint-DP sensitivity on selected representative cases."""
+    case_list = tuple(cases)
+    grids = tuple(grid_points)
+    if not case_list:
+        raise ValueError("at least one benchmark convergence case is required")
+    if not grids or any(points < 2 for points in grids):
+        raise ValueError("benchmark grid points must contain values of at least two")
+    if tuple(sorted(set(grids))) != grids:
+        raise ValueError("benchmark grid points must be unique and increasing")
+
+    points: list[BenchmarkConvergencePoint] = []
+    for case in case_list:
+        previous: float | None = None
+        for state_grid_points in grids:
+            started = perf_counter()
+            benchmark = TwoAssetJointDPBenchmark(
+                case.project, state_grid_points=state_grid_points
+            )
+            expected_cost = benchmark.optimal_expected_cost
+            path_costs = {
+                scenario.id: benchmark.evaluate_path(scenario.id).total_cost
+                for scenario in case.project.scenarios
+            }
+            runtime = perf_counter() - started
+            change = None if previous is None else expected_cost - previous
+            relative_change = (
+                None
+                if change is None
+                else 100.0 * change / max(abs(previous), 1.0)
+            )
+            points.append(BenchmarkConvergencePoint(
+                case_id=case.case_id,
+                seed=case.seed,
+                state_grid_points=state_grid_points,
+                optimal_expected_cost_eur=expected_cost,
+                change_from_previous_eur=change,
+                relative_change_from_previous_percent=relative_change,
+                runtime_seconds=runtime,
+                path_costs_eur=path_costs,
+            ))
+            previous = expected_cost
+    return BenchmarkConvergenceReport(grid_points=grids, points=tuple(points))
 
 
 def _validation_project(
@@ -298,7 +489,11 @@ def _validation_project(
     second_period_price: float,
 ) -> EnergyProject:
     periods = 3
-    stress_availability = [1.0, 1.0, stress_grid_availability]
+    stress_availability = (
+        None
+        if grid_import_capacity is None
+        else [1.0, 1.0, stress_grid_availability]
+    )
     return EnergyProject(
         id=f"dadp-validation-{case_id}",
         name=f"Bayesian DADP validation {case_id}",
@@ -351,18 +546,22 @@ def _validation_project(
                 demand_multiplier=[leading_indicator, 1.0, 1.0],
                 renewable_multiplier=[1.0] * periods,
                 price_multiplier=[1.0, 1.0, stress_price_multiplier],
-                grid_import_availability=stress_availability,
                 grid_export_availability=[1.0] * periods,
                 natural_inflow_mwh=[0.0] * periods,
+                **(
+                    {"grid_import_availability": stress_availability}
+                    if stress_availability is not None
+                    else {}
+                ),
             ),
         ],
     )
 
 
-def _exact_paths(case: ValidationCase):
+def _benchmark_paths(case: ValidationCase, state_grid_points: int):
     started = perf_counter()
     benchmark = TwoAssetJointDPBenchmark(
-        case.project, state_grid_points=case.exact_state_grid_points
+        case.project, state_grid_points=state_grid_points
     )
     _ = benchmark.optimal_expected_cost
     offline_seconds = perf_counter() - started
@@ -375,11 +574,61 @@ def _exact_paths(case: ValidationCase):
     return paths, offline_seconds, online_seconds
 
 
+def _matched_information_benchmark_paths(
+    case: ValidationCase,
+    state_grid_points: int,
+    quadrature_points: int,
+    observation_paths: dict[str, tuple[JointDPObservation, ...]],
+):
+    started = perf_counter()
+    benchmark = NoisyTwoAssetJointDPBenchmark(
+        case.project,
+        state_grid_points=state_grid_points,
+        observation_noise_std_fraction=case.observation_noise_std_fraction,
+        belief_std_fraction=case.belief_std_fraction,
+        quadrature_points=quadrature_points,
+    )
+    _ = benchmark.optimal_expected_cost
+    offline_seconds = perf_counter() - started
+    paths = {}
+    online_seconds = {}
+    for scenario in case.project.scenarios:
+        started = perf_counter()
+        paths[scenario.id] = benchmark.evaluate_path(
+            scenario.id, observation_paths[scenario.id]
+        )
+        online_seconds[scenario.id] = perf_counter() - started
+    return paths, offline_seconds, online_seconds
+
+
+def _case_strata(case: ValidationCase) -> dict[str, str]:
+    grid_capacity = case.parameters["grid_import_capacity_mw"]
+    grid_availability = float(case.parameters["stress_grid_availability"])
+    grid_regime = (
+        "unlimited"
+        if grid_capacity is None
+        else "derated" if grid_availability < 1.0 else "rated"
+    )
+    ratio = (
+        float(case.parameters["future_demand_mwh"])
+        / float(case.parameters["combined_storage_capacity_mwh"])
+    )
+    return {
+        "grid_regime": grid_regime,
+        "demand_to_storage_ratio": f"{ratio:.3f}",
+        "observation_noise_std_fraction": (
+            f"{case.observation_noise_std_fraction:.2f}"
+        ),
+        "stress_probability": f"{float(case.parameters['stress_probability']):.2f}",
+    }
+
+
 def _evaluate_trained_dadp(
     case: ValidationCase,
     trained: BayesianDADPPolicy,
     scenario: EnergyScenario,
     settings: ValidationSettings,
+    observations: tuple[JointDPObservation, ...],
 ) -> EnergySimulationPolicyResult:
     policy = BayesianDADPPolicy(
         project=case.project,
@@ -389,7 +638,6 @@ def _evaluate_trained_dadp(
     )
     energies = {storage.id: storage.initial_energy_mwh for storage in case.project.storages}
     steps = []
-    noise = random.Random(f"{case.seed}:{scenario.id}:observations")
     for period in range(case.project.number_of_periods):
         probabilities_used = dict(policy.probabilities)
         solution = policy.solve_period(
@@ -413,33 +661,78 @@ def _evaluate_trained_dadp(
         )
         steps.append(step)
         energies = {item.storage_id: item.stored_energy_end_mwh for item in step.storage_steps}
+        observation = observations[period]
         policy.observe(
             period,
-            demand_mwh=_noisy_observation(
-                noise, step.realized_demand_mwh, case.project.demand_mwh[period],
-                case.observation_noise_std_fraction,
-            ),
-            renewable_mwh=_noisy_observation(
-                noise, step.realized_renewable_mwh,
-                case.project.renewable_generation_mwh[period],
-                case.observation_noise_std_fraction,
-            ),
-            import_price_per_mwh=_noisy_observation(
-                noise, step.realized_import_price_per_mwh,
-                case.project.grid_import_price_per_mwh[period],
-                case.observation_noise_std_fraction,
-            ),
-            inflow_mwh_by_storage={
-                item.storage_id: _noisy_observation(
-                    noise, item.realized_inflow_mwh, item.realized_inflow_mwh,
-                    case.observation_noise_std_fraction,
-                )
-                for item in step.storage_steps
-            },
+            demand_mwh=observation.demand_mwh,
+            renewable_mwh=observation.renewable_mwh,
+            import_price_per_mwh=observation.import_price_per_mwh,
+            inflow_mwh_by_storage=observation.inflow_map,
         )
     return summarize_simulated_policy(
         case.project, EnergyPlanningMode.bayesian_dadp, steps, energies
     )
+
+
+def _observation_path(
+    case: ValidationCase,
+    scenario: EnergyScenario,
+) -> tuple[JointDPObservation, ...]:
+    """Generate the single noisy path consumed by both adaptive policies."""
+    noise = random.Random(f"{case.seed}:{scenario.id}:observations")
+    observations = []
+    for period in range(case.project.number_of_periods):
+        observations.append(JointDPObservation(
+            demand_mwh=_noisy_observation(
+                noise,
+                case.project.demand_mwh[period] * scenario.demand_multiplier[period],
+                case.project.demand_mwh[period],
+                case.observation_noise_std_fraction,
+            ),
+            renewable_mwh=_noisy_observation(
+                noise,
+                case.project.renewable_generation_mwh[period]
+                * scenario.renewable_multiplier[period],
+                case.project.renewable_generation_mwh[period],
+                case.observation_noise_std_fraction,
+            ),
+            import_price_per_mwh=_noisy_observation(
+                noise,
+                case.project.grid_import_price_per_mwh[period]
+                * scenario.price_multiplier[period],
+                case.project.grid_import_price_per_mwh[period],
+                case.observation_noise_std_fraction,
+            ),
+            inflow_mwh_by_storage=tuple(
+                (
+                    storage.id,
+                    _noisy_observation(
+                        noise,
+                        _scenario_inflow(case.project, scenario, index, period),
+                        _scenario_inflow(case.project, scenario, index, period),
+                        case.observation_noise_std_fraction,
+                    ),
+                )
+                for index, storage in enumerate(case.project.storages)
+            ),
+        ))
+    return tuple(observations)
+
+
+def _scenario_inflow(
+    project: EnergyProject,
+    scenario: EnergyScenario,
+    storage_index: int,
+    period: int,
+) -> float:
+    storage = project.storages[storage_index]
+    values = scenario.natural_inflow_mwh_by_storage.get(
+        storage.id,
+        scenario.natural_inflow_mwh
+        if storage_index == 0
+        else [0.0] * project.number_of_periods,
+    )
+    return values[period]
 
 
 def _noisy_observation(
@@ -497,6 +790,9 @@ def _path_row(
     unserved: float,
     coordination_residual: float | None = None,
     dual_lower_bound: float | None = None,
+    posterior_diagnostics: tuple[float, float, float] | None = None,
+    reference_policy: str = JOINT_DP,
+    matched_information_comparable: bool = False,
 ) -> PathValidationResult:
     gap = total_cost - exact_cost
     denominator = max(abs(exact_cost), 1.0)
@@ -517,11 +813,52 @@ def _path_row(
         total_unserved_mwh=unserved,
         observation_noise_std_fraction=case.observation_noise_std_fraction,
         exact_information_comparable=case.observation_noise_std_fraction == 0.0,
+        matched_information_comparable=matched_information_comparable,
+        reference_policy=reference_policy,
+        final_true_scenario_probability=(
+            posterior_diagnostics[0] if posterior_diagnostics else None
+        ),
+        mean_posterior_brier_score=(
+            posterior_diagnostics[1] if posterior_diagnostics else None
+        ),
+        mean_posterior_log_loss=(
+            posterior_diagnostics[2] if posterior_diagnostics else None
+        ),
         coordination_balance_residual_mwh=coordination_residual,
         dual_lower_bound_eur=dual_lower_bound,
         exact_to_dual_bound_gap_eur=(
-            None if dual_lower_bound is None else exact_cost - dual_lower_bound
+            None
+            if dual_lower_bound is None or case.observation_noise_std_fraction > 0
+            else exact_cost - dual_lower_bound
         ),
+    )
+
+
+def _posterior_diagnostics(
+    result: EnergySimulationPolicyResult,
+    realized_scenario_id: str,
+) -> tuple[float, float, float] | None:
+    post_update = [
+        step.scenario_probabilities for step in result.steps[1:]
+        if step.scenario_probabilities
+    ]
+    if not post_update:
+        return None
+    brier_scores = []
+    log_losses = []
+    for probabilities in post_update:
+        brier_scores.append(sum(
+            (
+                probability
+                - (1.0 if scenario_id == realized_scenario_id else 0.0)
+            ) ** 2
+            for scenario_id, probability in probabilities.items()
+        ))
+        log_losses.append(-log(max(probabilities[realized_scenario_id], 1e-300)))
+    return (
+        post_update[-1][realized_scenario_id],
+        _mean(brier_scores),
+        _mean(log_losses),
     )
 
 
@@ -609,7 +946,8 @@ def _exact_unserved_energy(project, scenario, exact_path) -> float:
 
 def _policy_order(rows: list[PathValidationResult]) -> tuple[str, ...]:
     preferred = (
-        JOINT_DP, DADP_COORDINATED, DADP_ZERO_COORDINATION,
+        JOINT_DP, JOINT_DP_MATCHED_INFORMATION,
+        DADP_COORDINATED, DADP_ZERO_COORDINATION,
         STOCHASTIC_ROLLING, DETERMINISTIC_ROLLING,
     )
     present = {row.policy for row in rows}
@@ -649,6 +987,9 @@ def _summarize_results(
         }
         offline_by_case.append(max(case_values, default=0.0))
     path_excess = sorted(row.excess_cost_percent for row in selected)
+    posterior_rows = [
+        row for row in selected if row.final_true_scenario_probability is not None
+    ]
     return PolicyValidationSummary(
         policy=policy,
         case_count=len(case_ids),
@@ -670,18 +1011,91 @@ def _summarize_results(
         mean_online_solver_seconds=_mean([
             row.online_solver_seconds for row in selected
         ]),
+        mean_final_true_scenario_probability=(
+            _mean([row.final_true_scenario_probability for row in posterior_rows])
+            if posterior_rows else None
+        ),
+        mean_posterior_brier_score=(
+            _mean([row.mean_posterior_brier_score for row in posterior_rows])
+            if posterior_rows else None
+        ),
+        mean_posterior_log_loss=(
+            _mean([row.mean_posterior_log_loss for row in posterior_rows])
+            if posterior_rows else None
+        ),
     )
+
+
+def _summarize_strata(
+    rows: list[PathValidationResult],
+    case_metadata: list[dict[str, Any]],
+) -> tuple[StratumValidationSummary, ...]:
+    """Summarize coordinated DADP by each configured validation stratum."""
+    strata_by_case = {
+        item["case_id"]: item["strata"] for item in case_metadata
+    }
+    dimensions = sorted({
+        dimension
+        for strata in strata_by_case.values()
+        for dimension in strata
+    })
+    summaries = []
+    for dimension in dimensions:
+        values = sorted({strata[dimension] for strata in strata_by_case.values()})
+        for value in values:
+            case_ids = {
+                case_id
+                for case_id, strata in strata_by_case.items()
+                if strata[dimension] == value
+            }
+            selected = [
+                row for row in rows
+                if row.policy == DADP_COORDINATED and row.case_id in case_ids
+            ]
+            expected_excess = []
+            for case_id in sorted(case_ids):
+                case_rows = [row for row in selected if row.case_id == case_id]
+                probability_total = sum(row.scenario_probability for row in case_rows)
+                if probability_total:
+                    expected_excess.append(sum(
+                        row.scenario_probability * row.excess_cost_percent
+                        for row in case_rows
+                    ) / probability_total)
+            path_excess = sorted(row.excess_cost_percent for row in selected)
+            posterior_rows = [
+                row for row in selected
+                if row.final_true_scenario_probability is not None
+            ]
+            summaries.append(StratumValidationSummary(
+                dimension=dimension,
+                value=value,
+                case_count=len(case_ids),
+                path_count=len(selected),
+                mean_expected_excess_percent=_mean(expected_excess),
+                median_path_excess_percent=median(path_excess),
+                percentile_95_path_excess_percent=_percentile(path_excess, 0.95),
+                maximum_physical_residual_mwh=max(
+                    row.maximum_physical_residual_mwh for row in selected
+                ),
+                mean_final_true_scenario_probability=_mean([
+                    row.final_true_scenario_probability for row in posterior_rows
+                ]),
+                mean_posterior_brier_score=_mean([
+                    row.mean_posterior_brier_score for row in posterior_rows
+                ]),
+            ))
+    return tuple(summaries)
 
 
 def _assess_acceptance(rows: list[PathValidationResult]) -> AcceptanceAssessment:
     candidates = [
         row for row in rows
-        if row.policy == DADP_COORDINATED and row.exact_information_comparable
+        if row.policy == DADP_COORDINATED and row.matched_information_comparable
     ]
-    basis = "noiseless paths comparable to the finite-observation joint DP"
+    basis = "all paths compared with a centralized benchmark using matched observations"
     if not candidates:
         candidates = [row for row in rows if row.policy == DADP_COORDINATED]
-        basis = "all coordinated DADP paths; no noiseless cases were supplied"
+        basis = "all coordinated DADP paths; no matched-information references were supplied"
     excess = sorted(row.excess_cost_percent for row in candidates)
     median_gap = median(excess)
     p95_gap = _percentile(excess, 0.95)

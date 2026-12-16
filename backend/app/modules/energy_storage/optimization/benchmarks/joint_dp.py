@@ -1,23 +1,25 @@
-"""Grid-exact centralized dynamic-programming benchmark for two assets.
+"""Centralized dynamic-programming benchmarks for two assets.
 
 This module is deliberately research-only. It retains the full joint energy
-state and therefore provides a small ground-truth problem against which the
+state and therefore provides a small centralized reference against which the
 separable Bayesian-DADP value approximation can be measured.
 
 Scenario trajectories are persistent hypotheses. Exogenous quantities are
-observed after each action. Scenarios with identical current observations stay
-pooled; distinguishable observations update the posterior by exact Bayes
-conditioning. Energy and actions are exact on the configured finite grid.
+observed after each action. The deterministic-observation benchmark conditions
+on exact observation partitions. The matched-information benchmark integrates
+Gaussian observations by quadrature and calls the same Bayesian update as
+DADP. Energy and actions are exact on the configured finite grid.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import lru_cache
+from itertools import product
 from math import inf, isclose
 
 from ...schemas import EnergyProject, EnergyScenario, StorageAsset
-from ..dadp.beliefs import normalized_probabilities
+from ..dadp.beliefs import normalized_probabilities, update_probabilities
 
 
 @dataclass(frozen=True)
@@ -44,6 +46,20 @@ class JointDPPathResult:
     optimal_expected_cost: float
     final_energy_mwh_by_storage: dict[str, float]
     steps: tuple[JointDPPathStep, ...]
+
+
+@dataclass(frozen=True)
+class JointDPObservation:
+    """One observation vector supplied to both centralized DP and DADP."""
+
+    demand_mwh: float
+    renewable_mwh: float
+    import_price_per_mwh: float
+    inflow_mwh_by_storage: tuple[tuple[str, float], ...] = ()
+
+    @property
+    def inflow_map(self) -> dict[str, float]:
+        return dict(self.inflow_mwh_by_storage)
 
 
 @dataclass(frozen=True)
@@ -374,3 +390,292 @@ class TwoAssetJointDPBenchmark:
 
     def _belief_map(self, belief: tuple[float, ...]) -> dict[str, float]:
         return {scenario.id: belief[index] for index, scenario in enumerate(self.scenarios)}
+
+
+class NoisyTwoAssetJointDPBenchmark(TwoAssetJointDPBenchmark):
+    """Centralized finite-grid DP with Gaussian-observation quadrature.
+
+    The physical state and joint storage action grid are identical to
+    :class:`TwoAssetJointDPBenchmark`. Unlike the deterministic-observation
+    benchmark, continuation values integrate over noisy observations and use
+    the production Bayesian update. This gives the centralized controller the
+    same information model as Bayesian DADP.
+
+    The quadrature is deliberately limited to the small research benchmark.
+    Only observations whose scenario means differ are integrated because
+    scenario-invariant likelihood factors cancel from Bayes' rule.
+    """
+
+    _STANDARD_NORMAL_QUADRATURE = {
+        1: ((0.0, 1.0),),
+        3: (
+            (-1.7320508075688772, 1.0 / 6.0),
+            (0.0, 2.0 / 3.0),
+            (1.7320508075688772, 1.0 / 6.0),
+        ),
+        5: (
+            (-2.8569700138728056, 0.0112574113277207),
+            (-1.355626179974266, 0.2220759220056126),
+            (0.0, 0.5333333333333333),
+            (1.355626179974266, 0.2220759220056126),
+            (2.8569700138728056, 0.0112574113277207),
+        ),
+    }
+
+    def __init__(
+        self,
+        project: EnergyProject,
+        *,
+        state_grid_points: int = 9,
+        probabilities: dict[str, float] | None = None,
+        observation_noise_std_fraction: float = 0.10,
+        belief_std_fraction: float | None = None,
+        quadrature_points: int = 5,
+    ):
+        if observation_noise_std_fraction < 0:
+            raise ValueError("observation_noise_std_fraction must be nonnegative")
+        if belief_std_fraction is not None and belief_std_fraction <= 0:
+            raise ValueError("belief_std_fraction must be positive")
+        if quadrature_points not in self._STANDARD_NORMAL_QUADRATURE:
+            raise ValueError("quadrature_points must be one of 1, 3, or 5")
+        self.observation_noise_std_fraction = observation_noise_std_fraction
+        self.belief_std_fraction = (
+            max(observation_noise_std_fraction, 1e-3)
+            if belief_std_fraction is None
+            else belief_std_fraction
+        )
+        self.quadrature_points = quadrature_points
+        super().__init__(
+            project,
+            state_grid_points=state_grid_points,
+            probabilities=probabilities,
+        )
+
+    def evaluate_path(
+        self,
+        realized_scenario_id: str,
+        observations: tuple[JointDPObservation, ...],
+    ) -> JointDPPathResult:
+        """Evaluate the centralized policy on a supplied noisy observation path."""
+        scenario_index = next(
+            (index for index, item in enumerate(self.scenarios) if item.id == realized_scenario_id),
+            None,
+        )
+        if scenario_index is None:
+            raise ValueError("realized_scenario_id does not match a configured scenario")
+        if len(observations) != self.project.number_of_periods:
+            raise ValueError("one observation vector is required for every project period")
+
+        state = self.initial_state
+        belief = self.initial_belief
+        total_cost = 0.0
+        steps: list[JointDPPathStep] = []
+        for period, observation in enumerate(observations):
+            _, actions = self._decision(period, state[0], state[1], belief)
+            transition = self._transition(period, state, actions, scenario_index)
+            if transition is None:
+                raise RuntimeError("the optimal noisy joint-DP action became infeasible on its realized branch")
+            next_state, period_cost = transition
+            steps.append(JointDPPathStep(
+                period=period,
+                scenario_probabilities=self._belief_map(belief),
+                energy_start_mwh_by_storage=self._state_map(state),
+                energy_end_mwh_by_storage=self._state_map(next_state),
+                actions=tuple(
+                    JointStorageAction(storage.id, action.charge_power_mw, action.discharge_power_mw)
+                    for storage, action in zip(self.storage, actions)
+                ),
+                period_cost=period_cost,
+            ))
+            total_cost += period_cost
+            state = next_state
+            belief = self._posterior_from_observation(period, belief, observation)
+
+        terminal_cost = self._terminal_cost(state)
+        if terminal_cost == inf:
+            raise RuntimeError("the optimal noisy joint-DP path violates a terminal energy minimum")
+        total_cost += terminal_cost
+        return JointDPPathResult(
+            realized_scenario_id=realized_scenario_id,
+            total_cost=total_cost,
+            optimal_expected_cost=self.optimal_expected_cost,
+            final_energy_mwh_by_storage=self._state_map(state),
+            steps=tuple(steps),
+        )
+
+    @lru_cache(maxsize=None)
+    def _decision(
+        self,
+        period: int,
+        state_0: int,
+        state_1: int,
+        belief: tuple[float, ...],
+    ) -> tuple[float, tuple[_Action, _Action]]:
+        state = (state_0, state_1)
+        best_value = inf
+        best_actions: tuple[_Action, _Action] | None = None
+        for first in self._actions(0, state_0):
+            for second in self._actions(1, state_1):
+                actions = (first, second)
+                value = 0.0
+                feasible = True
+                for scenario_index, scenario_probability in enumerate(belief):
+                    if scenario_probability <= self.tolerance:
+                        continue
+                    transition = self._transition(period, state, actions, scenario_index)
+                    if transition is None:
+                        feasible = False
+                        break
+                    next_state, period_cost = transition
+                    continuation = 0.0
+                    if period + 1 == self.project.number_of_periods:
+                        continuation = self._terminal_cost(next_state)
+                    else:
+                        for observation_probability, observation in self._observation_quadrature(
+                            period, scenario_index
+                        ):
+                            posterior = self._posterior_from_observation(
+                                period, belief, observation
+                            )
+                            future = self._value(
+                                period + 1, next_state[0], next_state[1], posterior
+                            )
+                            if future == inf:
+                                feasible = False
+                                break
+                            continuation += observation_probability * future
+                    if not feasible or continuation == inf:
+                        feasible = False
+                        break
+                    value += scenario_probability * (period_cost + continuation)
+                if feasible and value < best_value - self.tolerance:
+                    best_value = value
+                    best_actions = actions
+        if best_actions is None:
+            raise RuntimeError(f"noisy joint-DP benchmark has no feasible action at period {period}")
+        return best_value, best_actions
+
+    @lru_cache(maxsize=None)
+    def _observation_quadrature(
+        self,
+        period: int,
+        scenario_index: int,
+    ) -> tuple[tuple[float, JointDPObservation], ...]:
+        scenario = self.scenarios[scenario_index]
+        demand = self.project.demand_mwh[period] * scenario.demand_multiplier[period]
+        renewable = (
+            self.project.renewable_generation_mwh[period]
+            * scenario.renewable_multiplier[period]
+        )
+        import_price = (
+            self.project.grid_import_price_per_mwh[period]
+            * scenario.price_multiplier[period]
+        )
+        inflows = tuple(
+            (storage.id, self._inflow(scenario, index, period))
+            for index, storage in enumerate(self.storage)
+        )
+        template = JointDPObservation(demand, renewable, import_price, inflows)
+        channels = self._informative_channels(period)
+        if self.observation_noise_std_fraction <= 0 or not channels:
+            return ((1.0, template),)
+
+        branches: dict[JointDPObservation, float] = {}
+        quadrature = self._STANDARD_NORMAL_QUADRATURE[self.quadrature_points]
+        for nodes in product(quadrature, repeat=len(channels)):
+            probability = 1.0
+            values = {
+                "demand": demand,
+                "renewable": renewable,
+                "import_price": import_price,
+                **{f"inflow:{storage_id}": value for storage_id, value in inflows},
+            }
+            for channel, (standard_normal, weight) in zip(channels, nodes):
+                probability *= weight
+                mean = values[channel]
+                base = self._observation_scale_base(channel, period, mean)
+                sigma = self.observation_noise_std_fraction * max(abs(base), 1.0)
+                values[channel] = max(0.0, mean + sigma * standard_normal)
+            observation = JointDPObservation(
+                values["demand"],
+                values["renewable"],
+                values["import_price"],
+                tuple(
+                    (storage.id, values[f"inflow:{storage.id}"])
+                    for storage in self.storage
+                ),
+            )
+            branches[observation] = branches.get(observation, 0.0) + probability
+        return tuple((probability, observation) for observation, probability in branches.items())
+
+    @lru_cache(maxsize=None)
+    def _informative_channels(self, period: int) -> tuple[str, ...]:
+        channels: list[str] = []
+        bases_and_means = (
+            (
+                "demand",
+                self.project.demand_mwh[period],
+                tuple(
+                    self.project.demand_mwh[period] * scenario.demand_multiplier[period]
+                    for scenario in self.scenarios
+                ),
+            ),
+            (
+                "renewable",
+                self.project.renewable_generation_mwh[period],
+                tuple(
+                    self.project.renewable_generation_mwh[period]
+                    * scenario.renewable_multiplier[period]
+                    for scenario in self.scenarios
+                ),
+            ),
+            (
+                "import_price",
+                self.project.grid_import_price_per_mwh[period],
+                tuple(
+                    self.project.grid_import_price_per_mwh[period]
+                    * scenario.price_multiplier[period]
+                    for scenario in self.scenarios
+                ),
+            ),
+        )
+        for name, base, means in bases_and_means:
+            if abs(base) > 1e-12 and max(means) - min(means) > self.tolerance:
+                channels.append(name)
+        for index, storage in enumerate(self.storage):
+            means = tuple(self._inflow(scenario, index, period) for scenario in self.scenarios)
+            if max(means) - min(means) > self.tolerance:
+                channels.append(f"inflow:{storage.id}")
+        if len(channels) > 3:
+            raise ValueError(
+                "the noisy joint-DP benchmark supports at most three informative "
+                "observation channels per period"
+            )
+        return tuple(channels)
+
+    def _observation_scale_base(self, channel: str, period: int, mean: float) -> float:
+        if channel == "demand":
+            return self.project.demand_mwh[period]
+        if channel == "renewable":
+            return self.project.renewable_generation_mwh[period]
+        if channel == "import_price":
+            return self.project.grid_import_price_per_mwh[period]
+        return mean
+
+    def _posterior_from_observation(
+        self,
+        period: int,
+        belief: tuple[float, ...],
+        observation: JointDPObservation,
+    ) -> tuple[float, ...]:
+        posterior = update_probabilities(
+            self.project,
+            self._belief_map(belief),
+            period,
+            observed_demand_mwh=observation.demand_mwh,
+            observed_renewable_mwh=observation.renewable_mwh,
+            observed_import_price_per_mwh=observation.import_price_per_mwh,
+            observed_inflow_mwh_by_storage=observation.inflow_map,
+            observation_std_fraction=self.belief_std_fraction,
+        )
+        return tuple(round(posterior[scenario.id], 12) for scenario in self.scenarios)

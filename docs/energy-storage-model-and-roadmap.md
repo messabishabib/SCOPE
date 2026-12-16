@@ -2,22 +2,53 @@
 title: "Energy Storage Optimization Model and Scientific Development Roadmap"
 subtitle: "Current Formulation, Validation Framework, and Upgrade Path"
 author: "SCOPE Decision Support Platform"
-date: "2026-12-15"
+date: "2026-12-16"
 date-format: "D MMMM YYYY"
 ---
 
-**Model baseline:** frozen multi-asset stochastic dispatch from 3 December 2026, plus an experimental Bayesian-DADP controller added 11 December 2026 and validation status updated 15 December 2026
+**Model baseline:** frozen multi-asset stochastic dispatch from 3 December 2026, plus an experimental Bayesian-DADP controller added 11 December 2026 and validation status updated 16 December 2026
 
 **Audience:** developers, model reviewers, energy-system analysts, and future contributors  
 **Purpose:** define the implemented mathematical model, explain how it is solved and validated, and establish a controlled path toward a multistage dynamic model.
+
+> **Classification:** Research / scientific status and plans
+>
+> **Parent:** [SCOPE documentation](README.md)
+>
+> **Source of truth for:** model review, current limitations, research
+> milestones, deferred work, and change history
+
+## How to read this document
+
+If you are new to SCOPE, read the [documentation home](README.md)
+first. This document is the detailed scientific reference.
+
+The main points are:
+
+- the stable energy baseline optimizes several storage assets over one shared
+  electricity balance;
+- deterministic and scenario-based rolling controllers remain available;
+- Bayesian DADP is a separate experimental controller for sequential decisions;
+- small centralized dynamic programs are used only to measure approximation
+  error;
+- the current three-period tests pass, while longer horizons and larger
+  portfolios remain research work.
+
+Readers interested only in current status can skip to
+[Development roadmap](#development-roadmap). Readers reviewing equations should
+continue with [Model scope](#model-scope) and the formulation sections.
 
 ## Abstract
 
 The SCOPE energy module coordinates multiple storage assets connected to a common electricity balance. Each asset has independent energy and power limits, efficiencies, operating costs, initial energy, and terminal requirements. The module supports a deterministic mixed-integer linear program and a finite-scenario stochastic extensive-form model. It also implements receding-horizon execution: the model is solved repeatedly from observed storage states, only the first action is applied, and the portfolio is reoptimized when new information becomes available.
 
-The established stochastic formulation is a stochastic model-predictive controller, but it is not a full multistage stochastic dynamic program. Physical actions are shared across scenarios only during a configurable commitment window; after that window, each scenario has independent recourse with knowledge of its complete trajectory. An experimental Bayesian-DADP strategy now provides a distinct dynamic controller: it precomputes scenario- and asset-specific univariate value approximations, improves deterministic coordination prices by projected dual ascent, recovers averaged primal energy targets, updates finite-scenario beliefs from observations, and executes a scenario-branched nonanticipative one-period MILP with piecewise learned continuation values. Stage-lazy portfolio LP cuts now restore shared scarcity values when a future grid connection binds. The corrected six-seed noiseless gate passes, while broader calibrated validation and adaptive cut refinement remain outstanding.
+The established stochastic formulation is a stochastic model-predictive controller, but it is not a full multistage stochastic dynamic program. Physical actions are shared across scenarios only during a configurable commitment window; after that window, each scenario has independent recourse with knowledge of its complete trajectory. An experimental Bayesian-DADP strategy now provides a distinct dynamic controller: it precomputes scenario- and asset-specific univariate value approximations, improves deterministic coordination prices by projected dual ascent, recovers averaged primal energy targets, updates finite-scenario beliefs from observations, and executes a scenario-branched nonanticipative one-period MILP with piecewise learned continuation values. Stage-lazy portfolio LP cuts now restore shared scarcity values when a future grid connection binds. Independent calibration and holdout gates pass against a centralized matched-information benchmark, posterior calibration is measured, and energy-grid and observation-quadrature convergence are quantified; longer horizons, larger portfolios, and empirical likelihood estimation remain outstanding.
 
-The recommended development path is incremental. The first priority is to complete the operational physics and uncertainty diagnostics of the existing model. The second is to introduce a genuine scenario tree with history-based nonanticipativity. The third is to investigate a hybrid architecture in which stochastic dual dynamic programming supplies long-term storage values and the existing mixed-integer controller handles detailed short-term operation.
+The operational baseline is now intentionally frozen. The active development
+path is to validate Bayesian DADP over longer horizons, then increase the number
+and diversity of storage assets, and finally estimate the observation model
+from historical forecast errors. Explicit scenario trees and full SDDP remain
+alternative research directions rather than immediate implementation tasks.
 
 ## Model scope
 
@@ -222,7 +253,7 @@ $$
 
 Spillage is scenario-dependent recourse: it is chosen after the corresponding inflow realization and is not constrained by the charge/discharge nonanticipativity window. The upper bound prevents the model from discarding previously stored energy under the label of spill. A configurable nonnegative penalty, `spill_penalty_per_mwh`, discourages avoidable spill and makes its economic effect explicit. Its default value is small (0.01 currency/MWh), so it primarily breaks ties without overstating the cost of unavoidable overflow.
 
-The energy module currently optimizes expected cost only. It does not yet expose conditional value at risk, expected-shortfall constraints, or worst-case energy objectives analogous to the risk modes in the capacity-planning module.
+The energy module currently optimizes expected cost only. It does not yet expose conditional value at risk, expected-shortfall constraints, or worst-case energy objectives analogous to the risk modes demonstrated by the prototype capacity-planning module.
 
 ### Nonanticipativity
 
@@ -311,7 +342,7 @@ A result is marked validated only when the measured residuals fall within tolera
 
 Every asynchronous run stores a complete project and request snapshot. This makes the numerical input to a historical run reproducible even if the project is edited later. Reproducibility still depends on recording software and solver versions when studies are used for formal comparison; version metadata is a recommended addition.
 
-The automated test suite covers single-asset compatibility, asset-specific terminal dispatch and accounting, multi-asset deterministic dispatch, stochastic nonanticipativity, asset-specific inflows, exact wet/dry spill accounting, spill-cost consistency in closed-loop simulation, rolling state replacement, closed-loop state continuity, Bayesian learning, coordinated two-asset state transitions, grid-exact joint-DP comparisons, seeded validation reproducibility and export, posterior-rounding robustness, background API execution, and result validation.
+The automated test suite covers single-asset compatibility, asset-specific terminal dispatch and accounting, multi-asset deterministic dispatch, stochastic nonanticipativity, asset-specific inflows, exact wet/dry spill accounting, spill-cost consistency in closed-loop simulation, rolling state replacement, closed-loop state continuity, Bayesian learning, coordinated two-asset state transitions, grid-exact and matched-information joint-DP comparisons, seeded validation reproducibility and export, posterior-rounding robustness, background API execution, and result validation.
 
 ## Current assumptions and limitations
 
@@ -328,6 +359,9 @@ The following assumptions define the interpretation of present results:
 9. **No reserves or ancillary services.** Storage earns value only through the modeled energy balance and terminal energy.
 10. **Linear terminal energy values.** Values may differ by asset but remain constant, scenario-independent marginal approximations rather than state-dependent continuation functions.
 11. **Constant interval duration.** One $\Delta t$ applies throughout a study.
+12. **Configured Gaussian observation errors.** The current energy likelihood and its width are synthetic study assumptions, not estimates from historical forecast residuals.
+13. **Small centralized benchmark.** The matched-information DP is limited to two assets, a finite energy grid, and at most three informative observation channels per period; Gaussian expectations use quadrature.
+14. **Short validation horizon.** The maintained statistical sweeps use three periods and two persistent scenarios, so they do not establish performance on long or regime-switching studies.
 
 These are model boundaries, not implementation details. A study conclusion should not rely on a phenomenon that the formulation does not represent.
 
@@ -355,13 +389,13 @@ Completion criteria should include equations in this document, schema validation
 
 The active research direction combines the thesis architecture—finite persistent scenarios with online Bayesian probability updates—with dual approximate dynamic programming. Asset-level value functions depend only on local stored energy and are coordinated through a deterministic price process. A global short-horizon MILP restores the shared energy balance and binary operating details.
 
-**Implemented 11 December 2026 as an experimental baseline and corrected 15 December 2026:** scenario-specific univariate asset value functions, Gaussian-likelihood Bayesian updates, posterior-weighted branch costs, common nonanticipative storage actions, scenario-specific grid recourse and next states, piecewise-linear continuation values, one-period coordinated MILP dispatch, API selection, closed-loop belief traces, UI comparison, and analytical regression tests. Bayesian probabilities weight scenario cost evaluations; uncertain inputs are not averaged before optimization.
+**Implemented 11 December 2026 as an experimental baseline and corrected 15 December 2026:** scenario-specific univariate asset value functions, Gaussian-likelihood Bayesian updates, posterior-weighted branch costs, common nonanticipative storage actions, scenario-specific grid recourse and next states, piecewise-linear continuation values, one-period coordinated MILP dispatch, API selection, closed-loop belief traces, UI comparison, and analytical regression tests. Bayesian probabilities weight scenario cost evaluations; uncertain inputs are not averaged before optimization. The Gaussian likelihood is an energy-specific continuous-error assumption; the thesis uses the same recursive Bayesian architecture with a Poisson likelihood for integer patient arrivals.
 
 The first controlled two-asset experiment uses heterogeneous reservoir and battery efficiencies and an early observation that identifies a later stress price. On the same realized path, Bayesian DADP updates the stress posterior from 0.05 to 1.0 and reduces realized cost from EUR 1,500.00 for both deterministic and fixed-prior stochastic policies to EUR 772.22. Both assets charge and later discharge while their individual state equations remain satisfied.
 
 A centralized two-asset dynamic program now supplies a grid-exact benchmark with joint state $(E_1,E_2,\pi)$, exhaustive joint actions, and deterministic Bayesian observation partitions. On its 9 by 9 energy grid, Bayesian DADP matches the exact policy on both the normal path (EUR 440.00) and uncongested stress path (EUR 772.22). A companion case reduces future demand below combined storage capability. The original grid-price baseline costs EUR 588.42 against the joint DP's EUR 467.22. After 80 projected dual iterations and ergodic primal recovery, DADP also costs EUR 467.22; its EUR 467.03 lower bound leaves a EUR 0.20 (0.04%) certificate gap.
 
-**Validation milestone implemented and rerun 15 December 2026:** a seeded research harness varies demand/capacity ratio, asset efficiency, grid congestion, stress probability and price, likelihood width, and observation noise. It compares joint DP, coordinated and uncoordinated DADP, stochastic rolling, and deterministic rolling policies on matched paths; exports JSON/CSV; and reports confidence intervals, median and tail gaps, physical and coordination residuals, and runtime. Explicit scenario branching removed the former seed-3 averaging failure. Stage-lazy supporting cuts derived from a continuous portfolio recourse relaxation then corrected seed 0's binding-grid scarcity error. The six-seed noiseless gate now passes with 0% median and 0% 95th-percentile excess cost. Across all 12 paths, the median is 0%, the 95th percentile is 8.04%, and mean expected excess is 2.09%; physical residuals remain below numerical tolerance. The next milestone is a larger calibrated sweep with adaptive forward/backward cut refinement, not added storage physics or a change to Bayesian weighting. The experimental algorithm, command, and limitations are specified in [`bayesian-dadp-design.md`](bayesian-dadp-design.md).
+**Validation milestone expanded and rerun 16 December 2026:** the seeded research harness varies demand/capacity ratio, asset efficiency, grid congestion, stress probability and price, and observation noise. It compares deterministic-observation and matched-information Gaussian-quadrature joint DP, coordinated and optionally uncoordinated DADP, and optional rolling controls on common paths; exports JSON/CSV; and reports cost tails, physical and coordination residuals, runtime, stratum summaries, true-scenario posterior probability, Brier score, and log loss. The measurement generator and Gaussian likelihood share a common base-forecast error scale; deliberate likelihood misspecification remains a separate flag. Against the matched-information reference, seeds 0-99 give 0.48% overall p95 and noise-stratum p95 values of 0.085%, 0.49%, and 0.71%. Untouched seeds 100-199 give 0.54% overall p95 and stratum values of 0.30%, 0.50%, and 0.90%. Both samples assign about 97.3% mean posterior probability to the realized scenario with mean Brier score about 0.036 and maximum residual 1.78e-15 MWh. A separate 9/17/25 audit limits the last expected-cost energy-grid change to 0.39% across three representative grid regimes; a three-to-five-node quadrature audit changes expected benchmark cost by at most 0.16% on three noisy representatives. The experimental algorithm, command, and limitations are specified in [`bayesian-dadp-design.md`](bayesian-dadp-design.md).
 
 ### Deferred benchmark: multistage scenario tree
 
@@ -402,7 +436,7 @@ Standard SDDP relies on convex stage problems. The current binary charging-mode 
 - use a method designed for integer multistage decisions, with explicit computational benchmarks;
 - adopt a hybrid design in which SDDP calculates long-term continuation values and the current short-term MILP retains detailed binary operation.
 
-The hybrid design is now the experimental research direction. It preserves auditable short-term constraints while augmenting asset-specific DADP values with a coupled approximation of future opportunity cost. The next step is adaptive forward/backward sampling and validation beyond the fixed six-seed harness.
+The hybrid design is now the experimental research direction. It preserves auditable short-term constraints while augmenting asset-specific DADP values with a coupled approximation of future opportunity cost. Independent calibration and holdout sweeps against a centralized controller with the same noisy information show that the scarcity correction and matched Gaussian likelihood are adequate on the present three-period cases. The next step is longer horizons and larger portfolios, followed by likelihood estimation from historical forecast residuals. Adaptive forward/backward sampling should be added only if those extensions reveal structural value-function errors.
 
 ### Phase 4 network and market representation
 
@@ -447,6 +481,9 @@ For each upgrade:
 | 2026-12-11 | Experimental Bayesian DADP | Added finite-scenario Bayesian learning, scenario/asset value tables, projected dual-price improvement, ergodic primal recovery, posterior-weighted continuation values and targets, coordinated online MILP dispatch, dual diagnostics, closed-loop belief traces, API/UI selection, and an explicit research boundary | Bayesian discrimination, future-value transfer, closed-loop belief-update, two-asset economic/state-balance experiment, 9 by 9 grid-exact joint-DP sanity and asset-competition comparisons, EUR 0.20 dual certificate gap, and API regression tests; 54-test backend suite; frontend production build |
 | 2026-12-15 | Bayesian DADP validation and branch correction | Added seeded parameter generation, matched-path joint-DP/DADP/rolling comparisons, observation-noise injection, JSON/CSV export, confidence intervals, tail gaps, residuals, dual diagnostics, runtime reporting, and an executable acceptance gate; replaced posterior-mean online inputs with posterior-weighted scenario costs, common storage actions, scenario recourse, and piecewise continuation curves | The corrected sweep isolated a binding-grid scarcity error in the separable continuation approximation |
 | 2026-12-15 | Portfolio scarcity cuts | Added stage-lazy supporting cuts from continuous portfolio recourse relaxations, sampled low-energy, asset-axis, recovered-target, capacity-edge, and full-energy states; retained the binary online MILP and Bayesian scenario weighting | 59 backend tests, binding-grid regression, and frontend build; six-seed noiseless median and 95th-percentile excess both 0%, all-path 95th percentile 8.04%, physical residual below tolerance |
+| 2026-12-16 | Expanded validation and benchmark convergence | Added 100-seed CLI ranges, optional control-policy skipping, stratum summaries, a separate finite-grid convergence report, and coverage for unlimited-grid generated cases | 100 cases/200 paths; noiseless median 0%, noiseless 95th percentile 0.46%, all-path 95th percentile 3.17%, maximum residual 1.78e-15 MWh; 17-to-25 grid change at most 0.39% on three representatives |
+| 2026-12-16 | Bayesian likelihood calibration | Matched Gaussian likelihood variance to the common base-forecast measurement model, added calibrated and deliberately misspecified validation modes, and reported true-scenario probability, Brier score, and log loss | Seeds 0-99: overall p95 0.74%, noiseless p95 0.085%; untouched seeds 100-199: overall p95 0.77%, noiseless p95 0.30%; both mean true-scenario posterior about 97.3% and Brier score about 0.036 |
+| 2026-12-16 | Matched-information noisy benchmark | Added a centralized two-asset DP that integrates informative Gaussian measurements with Gauss-Hermite quadrature, uses the production Bayesian update, and consumes the same realized observation vectors as DADP | Seeds 0-99: overall p95 0.48%, 10%-noise p95 0.71%; untouched seeds 100-199: overall p95 0.54%, 10%-noise p95 0.90%; three-to-five-node expected-cost change at most 0.16% on three representatives; 62 backend tests |
 
 ## Implementation map
 
@@ -459,6 +496,7 @@ For each upgrade:
 | Stochastic model composition | [`backend/app/modules/energy_storage/optimization/stochastic/model.py`](../backend/app/modules/energy_storage/optimization/stochastic/model.py) |
 | Stochastic constraints and nonanticipativity | [`backend/app/modules/energy_storage/optimization/stochastic/constraints.py`](../backend/app/modules/energy_storage/optimization/stochastic/constraints.py) |
 | Bayesian DADP policy and value approximation | [`backend/app/modules/energy_storage/optimization/dadp/`](../backend/app/modules/energy_storage/optimization/dadp/) |
+| Centralized exact and noisy-information benchmarks | [`backend/app/modules/energy_storage/optimization/benchmarks/`](../backend/app/modules/energy_storage/optimization/benchmarks/) |
 | Rolling-horizon preparation | [`backend/app/modules/energy_storage/services/runs.py`](../backend/app/modules/energy_storage/services/runs.py) |
 | Closed-loop simulation | [`backend/app/modules/energy_storage/services/simulation.py`](../backend/app/modules/energy_storage/services/simulation.py) |
 | Mathematical contract summary | [`backend/app/modules/energy_storage/MODEL.md`](../backend/app/modules/energy_storage/MODEL.md) |

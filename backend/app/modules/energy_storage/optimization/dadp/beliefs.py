@@ -49,7 +49,9 @@ def update_probabilities(
     """Apply a numerically stable Gaussian-likelihood Bayesian update.
 
     Demand, renewable output, and import price are treated as conditionally
-    independent observations around each scenario trajectory. A scale floor
+    independent observations around each scenario trajectory. Their standard
+    deviation is a fraction of the common base forecast, matching the
+    measurement-noise model used by closed-loop validation. A scale floor
     prevents deterministic zero forecasts from creating singular likelihoods.
     """
     prior = normalized_probabilities(project, prior)
@@ -65,7 +67,11 @@ def update_probabilities(
             if abs(base) <= 1e-12:
                 continue
             expected = base * getattr(scenario, multiplier_field)[period]
-            sigma = max(abs(expected) * observation_std_fraction, abs(base) * 1e-6, 1e-6)
+            sigma = max(
+                max(abs(base), 1.0) * observation_std_fraction,
+                abs(base) * 1e-6,
+                1e-6,
+            )
             residual = (observed - expected) / sigma
             score += -0.5 * residual * residual - log(sigma)
         for index, storage in enumerate(project.storages):

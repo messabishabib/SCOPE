@@ -1,7 +1,32 @@
 # Bayesian DADP controller
 
+> **Classification:** Research / experimental controller
+>
+> **Parent:** [SCOPE documentation](README.md)
+>
+> **Source of truth for:** the Bayesian DADP algorithm, benchmark methodology,
+> validation commands, and measured results
+
 **Status:** experimental research implementation, 11 December 2026
 **Purpose:** replace repeated long look-ahead solves with learned storage continuation values while retaining SCOPE's coordinated short-term MILP.
+
+New readers should begin with the
+[plain-language DADP overview](README.md#bayesian-dadp-in-plain-language). This
+document records the technical algorithm and validation contract.
+
+## One-minute explanation
+
+The controller estimates the future value of energy before real-time operation.
+It does this separately for each asset and scenario so the calculation remains
+small. During operation, one portfolio optimization combines those estimates,
+chooses the current action, observes what happened, and updates the probability
+of each scenario.
+
+The method is approximate because the future-value calculation is decomposed.
+A small centralized two-asset dynamic program is therefore used as a reference.
+On noisy paths, both controllers receive the same observations and apply the
+same Bayesian update, so the comparison measures approximation error rather
+than an information advantage.
 
 ## Research lineage
 
@@ -78,7 +103,7 @@ $$
 {\sum_{\omega'}L(y_t\mid\omega')\pi_t^{\omega'}}.
 $$
 
-The implemented likelihood is a product of Gaussian observation models centered on each scenario trajectory. The configurable standard deviation is expressed as a fraction of the scenario mean. Zero base demand, renewable, or price series are omitted because their multipliers are not identifiable; explicitly modelled asset inflows remain usable observations.
+The implemented likelihood is a product of Gaussian observation models centered on each scenario trajectory. For demand, renewable output, and price, the configurable standard deviation is expressed as a fraction of the common base forecast. This matches a common sensor-error model and the validation noise generator; using the scenario mean here would silently assign a different measurement variance to every hypothesis. Zero base demand, renewable, or price series are omitted because their multipliers are not identifiable. Explicitly modelled asset inflows remain usable observations and use scenario-specific scales because their generated noise is relative to realized inflow. This distribution is an energy-model assumption, not a direct transcription of the thesis: the thesis uses a Poisson likelihood for integer patient arrivals with scenario-dependent mean $\lambda_t^\omega$. Both models use the same recursive finite-scenario Bayes structure, but their likelihoods reflect different observation types.
 
 As in the thesis, the posterior is not appended to a large joint dynamic-programming state. It weights scenario-specific continuation values online.
 
@@ -137,8 +162,8 @@ The following are intentionally deferred:
 - alternative bundle, L-BFGS, or ADMM coordination methods;
 - price-block aggregation experiments;
 - iterative forward/backward cut refinement beyond the fixed sampling design;
-- calibrated large-sample Monte Carlo upper bounds beyond the seeded harness;
-- calibrated likelihood models or hidden-regime transitions;
+- broader Monte Carlo upper bounds beyond the two-asset matched-information benchmark;
+- correlated or heavy-tailed likelihood models and hidden-regime transitions;
 - larger exact benchmarks and perfect-information bounds;
 - distributed asset-level computation.
 
@@ -209,16 +234,37 @@ residual is below numerical tolerance. This closes the deliberately constructed
 competition case, but binding grid constraints, non-aligned inflows, noisier
 observations, longer horizons, and more assets remain outside this benchmark.
 
+## Matched-information noisy joint-DP benchmark
+
+For noisy validation paths, a second centralized benchmark retains the joint
+state $(E_{reservoir},E_{battery},\pi)$ and the same finite energy/action grid,
+but replaces deterministic observation partitions with Gaussian observation
+integration. Independent informative signals are integrated using Gauss-Hermite
+quadrature; each resulting observation is passed through the same
+`update_probabilities` function and likelihood width used by DADP. During
+realized-path evaluation, the centralized benchmark and DADP receive the exact
+same seeded observation vector.
+
+The maintained default is five quadrature nodes per informative observation
+channel. Scenario-invariant signals are omitted from integration because their
+likelihood factors cancel in Bayes' rule. The current research implementation
+allows at most three informative channels per period to prevent tensor-product
+growth. It is exact for its finite energy/action grid, but it is a quadrature
+approximation—not an exact solution of the continuous Gaussian-observation
+problem.
+
 ## Seeded out-of-sample validation harness
 
 `optimization/benchmarks/validation.py` generates reproducible three-period,
 two-asset cases and evaluates every policy on the same realized paths. The
 generator varies future demand relative to combined storage capacity,
 charge/discharge efficiencies, stress prior probability, stress-price
-severity, grid capacity and derating, Bayesian likelihood width, and additive
-observation noise. The harness compares:
+severity, grid capacity and derating, and additive observation noise. By
+default the Bayesian likelihood width matches the injected noise; a separate
+`--misspecified-beliefs` mode deliberately randomizes it. The harness compares:
 
-- the finite-grid centralized joint DP;
+- the deterministic-observation finite-grid centralized joint DP;
+- the matched-information Gaussian-quadrature joint DP on noisy paths;
 - DADP with projected dual coordination;
 - DADP with zero coordination iterations;
 - the commitment-window stochastic rolling policy; and
@@ -228,30 +274,64 @@ It exports path-level CSV and a structured JSON report. Reported diagnostics
 include realized cost, signed and nonnegative excess-cost gaps, case-level
 expected gaps with a normal 95% confidence interval, median and 95th-percentile
 path gaps, offline and online runtime, state and bus residuals, operating-limit
-violations, coordination residuals, and scenario dual bounds. The acceptance
-gate applies the 2% median and 5% 95th-percentile targets only to noiseless paths
-that share the joint DP's finite-observation assumption.
+violations, coordination residuals, scenario dual bounds, final true-scenario
+probability, Brier score, and posterior log loss. The acceptance gate applies
+the 2% median and 5% 95th-percentile targets to every DADP path using the
+centralized reference with matching information: deterministic joint DP on
+noiseless paths and Gaussian-quadrature joint DP on noisy paths.
 
-Run the maintained sweep from `backend/`:
+Run the maintained 100-case gate from `backend/`:
 
 ```powershell
 python scripts/validate_bayesian_dadp.py `
-  --json ..\work\dadp-validation.json `
-  --csv ..\work\dadp-validation.csv
+  --seed-count 100 `
+  --skip-zero-coordination `
+  --skip-operational-baselines `
+  --benchmark-quadrature-points 5 `
+  --json ..\work\dadp-matched-information-0-99.json `
+  --csv ..\work\dadp-matched-information-0-99.csv
 ```
 
-The six-seed run on 15 December 2026 passes the defined noiseless gate after
-adding stage-lazy portfolio recourse cuts. The noiseless median and 95th-
-percentile excess costs are both 0%, and all physical residuals remain below
-numerical tolerance. Across all 12 paths, the median excess is 0% and the 95th
-percentile is 8.04%; mean expected excess is 2.09%. The earlier seed-0
-binding-grid failure is removed because the cut envelope preserves the shared
-scarcity value that the separable curves lost. Some policies cost less than the
-9 by 9 joint-DP benchmark because the online MILP has continuous actions; the
-gate measures nonnegative excess rather than treating that discretization
-advantage as an error. The next research task is a larger calibrated sweep and
-adaptive forward/backward cut refinement, not more storage physics or another
-change to Bayesian updating.
+The likelihood correction and matched-information benchmark were selected on
+seeds 0-99 and checked without further tuning on seeds 100-199. Calibration and
+holdout overall path p95 are 0.48% and 0.54%; noiseless p95 values remain 0.085%
+and 0.30%. For the 5% noise stratum they are 0.49% and 0.50%, and for the 10%
+noise stratum they are 0.71% and 0.90%. Mean probability assigned to the
+realized scenario is 97.26% and 97.28%, while mean Brier scores are 0.0362 and
+0.0359. Maximum physical residual remains 1.78e-15 MWh. The earlier 6.64% and
+2.41% noisy p95 values were primarily comparisons against an exact-information
+controller and should not be interpreted as DADP approximation error.
+
+On noisy representative seeds 2, 5, and 8, increasing quadrature from three to
+five nodes changes optimal expected benchmark cost by 0.08% to 0.16% and leaves
+the realized path costs unchanged. The five-node result is therefore maintained
+for this three-period experiment; longer horizons and richer observation sets
+need a new convergence audit.
+
+Run the untouched holdout with `--seed-start 100 --seed-count 100`. Use
+`--misspecified-beliefs` to measure sensitivity to an incorrectly configured
+measurement standard deviation; do not combine that stress test with the
+calibrated performance claim.
+
+The centralized reference is exact only on its configured energy grid. Run the
+slower convergence audit separately:
+
+```powershell
+python scripts/validate_bayesian_dadp.py `
+  --seeds 0 `
+  --skip-zero-coordination `
+  --skip-operational-baselines `
+  --convergence-grids 9 17 25 `
+  --convergence-seeds 0 2 6 `
+  --convergence-json ..\work\joint-dp-convergence.json `
+  --convergence-csv ..\work\joint-dp-convergence.csv
+```
+
+For the derated, rated, and unlimited representatives, the change in expected
+cost from 17 to 25 grid points is 0.39%, 0.11%, and 0%, respectively. Some DADP
+paths can still cost less than the grid benchmark because the online MILP has
+continuous actions; the gate records signed gaps and uses nonnegative excess
+for acceptance rather than treating this discretization advantage as an error.
 
 ## Acceptance sequence
 
@@ -264,8 +344,12 @@ change to Bayesian updating.
 7. Replace posterior-mean current-stage balancing with a scenario-feasible nonanticipative current action.
 8. Replace local linear marginal credits with complete piecewise-linear continuation functions.
 9. Improve the coordination/value approximation for binding-grid scarcity and rerun a larger calibrated sweep.
+10. Align likelihood and measurement-noise scales, report posterior calibration, and verify on untouched holdout seeds.
+11. Add a centralized noisy-observation benchmark using the same likelihood and realized measurements as DADP.
 
-Steps 1-9 are implemented and covered by automated regression tests. The
-six-seed gate passes, but the prototype should not be presented as production
-DADP until the result holds on a larger calibrated sample and adaptive cut
-refinement is tested on longer horizons and larger portfolios.
+Steps 1-11 are implemented and covered by automated regression tests. The
+calibration and holdout gates and representative energy-grid and quadrature
+audits pass, but the prototype should not be presented as production DADP until
+longer horizons, larger portfolios, and empirically estimated likelihoods are
+tested. Adaptive cut refinement remains a candidate for structural errors
+found in those extensions.

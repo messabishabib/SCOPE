@@ -1,6 +1,24 @@
 # Multi-Asset Energy-Storage Dispatch Model
 
+> **Classification:** Model reference / implemented energy equations
+>
+> **Parent:** [SCOPE documentation](../../../../docs/README.md)
+>
+> **Source of truth for:** equations, units, code-field mappings, and
+> implemented modelling assumptions
+
 This document is the mathematical contract for the first energy module. Code names match the formulation names so that future modifications can be reviewed equation by equation.
+
+This is a reference document, not the recommended introduction. For a
+plain-language explanation of the application, control methods, Bayesian DADP,
+and benchmark results, start with the
+[SCOPE documentation home](../../../../docs/README.md).
+
+In brief, every storage asset has its own energy state, power limits,
+efficiency, and cost. The assets share one electricity balance and optional
+grid limits. The optimizer chooses charge and discharge actions while ensuring
+that demand, renewable production, grid exchange, shortages, and stored energy
+remain physically consistent.
 
 ## Scope and assumptions
 
@@ -209,6 +227,16 @@ Stronger coordination approximations and statistical upper bounds remain
 research milestones. See `docs/bayesian-dadp-design.md` for the algorithm
 contract and validation sequence.
 
+The Gaussian observation likelihood is centered on each scenario trajectory.
+For demand, renewable output, and price, its standard deviation is the
+configured fraction of the common base forecast. This matches the measurement
+noise used in closed-loop validation and avoids giving different variances to
+scenario hypotheses when the sensor model is common. Asset-inflow likelihoods
+retain scenario-specific scales because their injected noise is relative to
+the realized inflow. The configured fraction should represent estimated
+measurement error; random misspecification is available only as a validation
+stress test.
+
 ### Two-asset joint-DP benchmark
 
 `optimization/benchmarks/joint_dp.py` is a research-only centralized benchmark.
@@ -227,24 +255,41 @@ policy cost. The benchmark is intentionally not exposed as an API planning mode
 because its state space grows multiplicatively and exists to measure this
 approximation error.
 
+For noisy paths, `NoisyTwoAssetJointDPBenchmark` retains the same centralized
+energy state and joint action enumeration but integrates the informative
+Gaussian observations with Gauss-Hermite quadrature. It then calls the same
+Bayesian update used by DADP. Both policies consume the identical seeded
+observation vector during path evaluation. The result is matched in
+information and exact on the configured energy/action grid, but approximate in
+the continuous observation integral. Five quadrature nodes per informative
+channel are the maintained default.
+
 ### Out-of-sample validation harness
 
 `optimization/benchmarks/validation.py` is a research-only seeded evaluator.
 It varies demand relative to storage capacity, efficiencies, stress priors and
-prices, grid congestion, likelihood width, and observation noise. Exact joint
-DP, coordinated and zero-iteration DADP, stochastic rolling, and deterministic
-rolling policies are evaluated on matched realized paths. JSON and CSV reports
-include case-level expected gaps with 95% confidence intervals, path-level
-median and 95th-percentile excess cost, offline and online runtime, physical
-residuals and limit violations, coordination residuals, and dual bounds.
+prices, grid congestion, and observation noise. Finite-grid
+joint DP, coordinated and zero-iteration DADP, stochastic rolling, and
+deterministic rolling policies can be evaluated on matched realized paths.
+JSON and CSV reports include case-level expected gaps with 95% confidence
+intervals, path-level median and 95th-percentile excess cost, offline and online
+runtime, physical residuals and limit violations, coordination residuals, dual
+bounds, posterior true-scenario probability, Brier score, log loss, and
+summaries stratified by grid regime, demand/capacity ratio, observation noise,
+and stress prior. The default generator matches the filter width to injected
+measurement noise; `--misspecified-beliefs` is a separate robustness test.
 
-The corrected six-seed gate still fails: noiseless median excess cost is
-12.28% and the noiseless 95th percentile is 204.89%, with physical residuals
-below tolerance. Explicit branching removes the former posterior-mean failure.
-The remaining dominant case undercharges because the separable projected-dual
-value approximation undervalues future scarcity under a binding grid limit.
-The next algorithmic work is stronger coordination/value approximation, not a
-change to Bayesian weighting or additional storage physics.
+On seeds 0-99, the matched-information overall path 95th-percentile excess is
+0.48%; the 0%, 5%, and 10% noise strata have p95 values of 0.085%, 0.49%, and
+0.71%. Mean true-scenario posterior probability is 97.26% and mean Brier score
+is 0.0362. Untouched seeds 100-199 reproduce the result: overall p95 is 0.54%,
+the noise strata are 0.30%, 0.50%, and 0.90%, mean true-scenario probability is
+97.28%, and mean Brier score is 0.0359. Maximum physical residual in both
+samples is 1.78e-15 MWh. A separate 9/17/25 energy-grid audit gives 17-to-25
+expected-cost changes of 0.39%, 0.11%, and 0% on derated, rated, and unlimited
+representatives. On three 10%-noise representatives, changing Gaussian
+quadrature from three to five nodes changes expected benchmark cost by at most
+0.16% and does not change their realized path actions.
 
 ## Closed-loop simulation
 

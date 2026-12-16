@@ -6,8 +6,10 @@ from app.modules.energy_storage.optimization.benchmarks.validation import (
     DADP_COORDINATED,
     DADP_ZERO_COORDINATION,
     JOINT_DP,
+    JOINT_DP_MATCHED_INFORMATION,
     ValidationSettings,
     generate_validation_cases,
+    run_benchmark_convergence,
     run_validation,
 )
 
@@ -18,6 +20,17 @@ def test_seeded_validation_cases_are_reproducible():
 
     assert first.parameters == second.parameters
     assert first.project.model_dump(mode="json") == second.project.model_dump(mode="json")
+
+    calibrated = generate_validation_cases([7])[0]
+    misspecified = generate_validation_cases([7], calibrated_beliefs=False)[0]
+    assert calibrated.belief_std_fraction == calibrated.observation_noise_std_fraction
+    assert calibrated.parameters["belief_calibration"] == "matched"
+    assert misspecified.belief_std_fraction == .20
+    assert misspecified.parameters["belief_calibration"] == "misspecified"
+
+    unlimited = generate_validation_cases([6])[0]
+    assert unlimited.project.grid_import_capacity_mw is None
+    assert unlimited.project.scenarios[1].grid_import_availability == []
 
 
 def test_research_harness_compares_dadp_with_exact_paths_and_exports(tmp_path):
@@ -38,6 +51,24 @@ def test_research_harness_compares_dadp_with_exact_paths_and_exports(tmp_path):
     }
     assert report.acceptance.comparable_path_count == 2
     assert report.acceptance.passed
+    coordinated_rows = [
+        row for row in report.path_results if row.policy == DADP_COORDINATED
+    ]
+    assert all(row.final_true_scenario_probability is not None for row in coordinated_rows)
+    assert all(row.mean_posterior_brier_score is not None for row in coordinated_rows)
+    assert all(row.mean_posterior_log_loss is not None for row in coordinated_rows)
+    coordinated_summary = next(
+        summary for summary in report.summaries
+        if summary.policy == DADP_COORDINATED
+    )
+    assert coordinated_summary.mean_final_true_scenario_probability == pytest.approx(1)
+    assert coordinated_summary.mean_posterior_brier_score == pytest.approx(0)
+    assert {item.dimension for item in report.stratum_summaries} == {
+        "demand_to_storage_ratio",
+        "grid_regime",
+        "observation_noise_std_fraction",
+        "stress_probability",
+    }
     assert max(row.maximum_physical_residual_mwh for row in report.path_results) <= 1e-8
     assert all(row.excess_cost_percent >= 0 for row in report.path_results)
     assert all(
@@ -57,5 +88,67 @@ def test_research_harness_compares_dadp_with_exact_paths_and_exports(tmp_path):
     payload = json.loads(json_path.read_text(encoding="utf-8"))
 
     assert payload["settings"]["coordination_iterations"] == 80
+    assert payload["settings"]["benchmark_state_grid_points"] == 9
+    assert payload["stratum_summaries"]
     assert len(payload["path_results"]) == 6
     assert csv_path.read_text(encoding="utf-8").startswith("case_id,seed,scenario_id")
+
+
+def test_benchmark_convergence_report_tracks_grid_changes_and_exports(tmp_path):
+    case = generate_validation_cases([0])[0]
+    report = run_benchmark_convergence([case], (3, 5))
+
+    assert report.grid_points == (3, 5)
+    assert len(report.points) == 2
+    assert report.points[0].change_from_previous_eur is None
+    assert report.points[1].change_from_previous_eur is not None
+    assert set(report.points[1].path_costs_eur) == {"normal", "stress"}
+
+    json_path = report.write_json(tmp_path / "convergence.json")
+    csv_path = report.write_csv(tmp_path / "convergence.csv")
+    assert json.loads(json_path.read_text(encoding="utf-8"))["grid_points"] == [3, 5]
+    assert "scenario_id,path_cost_eur" in csv_path.read_text(encoding="utf-8").splitlines()[0]
+
+
+def test_noisy_paths_use_a_centralized_matched_information_reference():
+    case = generate_validation_cases([2])[0]
+    report = run_validation([case], ValidationSettings(
+        benchmark_quadrature_points=3,
+        dadp_state_grid_points=17,
+        dadp_action_grid_points=9,
+        coordination_iterations=80,
+        include_zero_coordination=False,
+        include_operational_baselines=False,
+    ))
+
+    assert case.observation_noise_std_fraction == .10
+    assert {row.policy for row in report.path_results} == {
+        JOINT_DP, JOINT_DP_MATCHED_INFORMATION, DADP_COORDINATED,
+    }
+    exact_rows = {
+        row.scenario_id: row for row in report.path_results
+        if row.policy == JOINT_DP
+    }
+    matched_rows = {
+        row.scenario_id: row for row in report.path_results
+        if row.policy == JOINT_DP_MATCHED_INFORMATION
+    }
+    dadp_rows = [
+        row for row in report.path_results if row.policy == DADP_COORDINATED
+    ]
+
+    assert any(
+        matched_rows[scenario_id].total_cost_eur
+        != pytest.approx(exact_rows[scenario_id].total_cost_eur)
+        for scenario_id in matched_rows
+    )
+    assert all(row.reference_policy == JOINT_DP_MATCHED_INFORMATION for row in dadp_rows)
+    assert all(row.matched_information_comparable for row in dadp_rows)
+    assert all(not row.exact_information_comparable for row in dadp_rows)
+    assert all(
+        row.exact_cost_eur
+        == pytest.approx(matched_rows[row.scenario_id].total_cost_eur)
+        for row in dadp_rows
+    )
+    assert report.acceptance.comparable_path_count == 2
+    assert "matched observations" in report.acceptance.basis
