@@ -329,6 +329,93 @@ holdout stratum has 0% p95. This conflicting small-sample tail is not visible in
 the overall gate and should be monitored in broader six-period samples rather
 than interpreted as either a confirmed failure or a resolved issue.
 
+### Heterogeneous portfolio scaling
+
+The separate `portfolio_scaling.py` harness expands the controlled case to 3,
+5, and 10 heterogeneous storage assets while preserving demand and finite-grid
+capacity relative to total storage capacity. It reports DADP training and
+online runtime, operating cost, unserved energy, physical residuals,
+coordination residuals, and scenario-wise dual lower bounds. The lower-bound
+gap is a conservative certificate, not an exact approximation error.
+
+On seeds 0-2 at six periods, DADP mean expected cost is EUR 1,164, EUR 1,703,
+and EUR 3,028 for 3, 5, and 10 assets. The corresponding stochastic-rolling
+costs are EUR 1,190, EUR 1,753, and EUR 3,147; deterministic rolling costs are
+EUR 1,685, EUR 2,715, and EUR 4,676. Mean DADP training time rises from 1.15
+seconds at 3 assets to 1.44 seconds at 5 and 3.12 seconds at 10. Mean online
+solver time rises from 0.75 to 1.28 and 1.47 seconds per path. Maximum physical
+residual is 1.30e-14 MWh.
+
+The expected cost-to-dual-bound gaps are 15.2%, 16.2%, and 19.4%. These loose
+bounds do not establish near-optimality, even though DADP outperforms both
+rolling controls in this small sample. A generic centralized DP also executes
+a three-period, three-asset case on a 3 by 3 by 3 energy grid (27 joint energy
+states), confirming that every stage returns one action per asset. Because its
+coarse discrete actions differ from the continuous DADP actions, it is a
+structural sanity check rather than a cost-quality comparison.
+
+Run the scaling check from `backend/`:
+
+```powershell
+python scripts/validate_bayesian_dadp_portfolio.py `
+  --seeds 0 1 2 `
+  --asset-counts 3 5 10 `
+  --horizon-periods 6 `
+  --json ..\work\portfolio-scaling-h6.json `
+  --csv ..\work\portfolio-scaling-h6.csv
+```
+
+### Longer horizon with six-period rolling lookahead
+
+The 24-period comparison deliberately limits both rolling controllers to a
+six-period lookahead and one-period commitment. Fixed-prior stochastic rolling
+still optimizes all scenarios; it does not use a mean scenario. A new Bayesian
+stochastic-rolling comparator solves the same six-period stochastic model but
+updates scenario probabilities from exactly the same observations and Gaussian
+likelihood used by DADP. This separates Bayesian learning from the effect of
+the DADP continuation approximation.
+
+On seeds 0-2, the mean expected costs are:
+
+| Assets | Fixed stochastic rolling | Bayesian stochastic rolling | Bayesian DADP |
+|---:|---:|---:|---:|
+| 3 | EUR 4,339.07 | EUR 4,305.57 | EUR 4,304.38 |
+| 5 | EUR 6,355.15 | EUR 6,291.64 | EUR 6,294.03 |
+| 10 | EUR 11,345.78 | EUR 11,225.70 | EUR 11,218.08 |
+
+DADP improves on fixed-prior stochastic rolling by approximately 0.80%, 0.96%,
+and 1.13%. Once the rolling policy receives the same Bayesian update, however,
+DADP differs by only -0.028%, +0.038%, and -0.068%, where a positive value
+means DADP costs more. The policies are therefore economically indistinguishable
+on this sample. Bayesian learning explains almost all of the improvement over
+fixed-prior rolling; the learned DADP continuation values add no material cost
+advantage under the present six-period window and storage-duration assumptions.
+
+Mean DADP offline training takes 2.89, 4.86, and 12.72 seconds for 3, 5, and 10
+assets. Its cumulative online solver time per realized path is 2.13, 3.88, and
+4.78 seconds, compared with 1.00, 1.73, and 2.26 seconds for Bayesian stochastic
+rolling. DADP is therefore slower in this implementation. Expected
+cost-to-dual-bound gaps are 7.6%, 9.9%, and 15.4%; maximum physical residual is
+1.07e-13 MWh.
+
+Run the comparison with:
+
+```powershell
+python scripts/validate_bayesian_dadp_portfolio.py `
+  --seeds 0 1 2 `
+  --asset-counts 3 5 10 `
+  --horizon-periods 24 `
+  --rolling-lookahead-periods 6 `
+  --json ..\work\portfolio-scaling-h24-l6.json `
+  --csv ..\work\portfolio-scaling-h24-l6.csv
+```
+
+This result does not invalidate DADP, but it changes the research question.
+The next experiment must use mechanisms whose value extends beyond six periods,
+such as seasonal water value, long-duration storage, delayed inflows, or terminal
+scarcity outside the rolling window. Without such a mechanism, Bayesian rolling
+is currently the simpler controller with equivalent economic performance.
+
 Run the six-period calibration sample with:
 
 ```powershell
@@ -379,10 +466,12 @@ for acceptance rather than treating this discretization advantage as an error.
 10. Align likelihood and measurement-noise scales, report posterior calibration, and verify on untouched holdout seeds.
 11. Add a centralized noisy-observation benchmark using the same likelihood and realized measurements as DADP.
 12. Parameterize the controlled horizon, add repeated cycling opportunities, and verify independent six-period calibration and holdout samples plus 12/24-period scaling cases.
+13. Generalize the tiny exact-observation benchmark to small portfolios and run heterogeneous 3/5/10-asset feasibility, runtime, control-policy, and dual-bound checks.
+14. Compare DADP with fixed-prior and Bayesian stochastic rolling over 24 periods using a six-period rolling lookahead and common observations.
 
-Steps 1-12 are implemented and covered by automated regression tests. The
+Steps 1-14 are implemented and covered by automated regression tests. The
 calibration and holdout gates and representative energy-grid and quadrature
 audits pass, but the prototype should not be presented as production DADP until
-larger portfolios, broader full-day samples, and empirically estimated
-likelihoods are tested. Adaptive cut refinement remains a candidate for
-structural errors found in those extensions.
+broader portfolio samples, full-day cases, tighter scalable certificates, and
+empirically estimated likelihoods are tested. Adaptive cut refinement remains
+a candidate for structural errors found in those extensions.

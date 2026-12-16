@@ -1,4 +1,4 @@
-"""Centralized dynamic-programming benchmarks for two assets.
+"""Centralized dynamic-programming benchmarks for small asset portfolios.
 
 This module is deliberately research-only. It retains the full joint energy
 state and therefore provides a small centralized reference against which the
@@ -35,7 +35,7 @@ class JointDPPathStep:
     scenario_probabilities: dict[str, float]
     energy_start_mwh_by_storage: dict[str, float]
     energy_end_mwh_by_storage: dict[str, float]
-    actions: tuple[JointStorageAction, JointStorageAction]
+    actions: tuple[JointStorageAction, ...]
     period_cost: float
 
 
@@ -68,14 +68,14 @@ class _Action:
     discharge_power_mw: float = 0.0
 
 
-class TwoAssetJointDPBenchmark:
+class MultiAssetJointDPBenchmark:
     """Solve a finite-grid, finite-observation Bayesian DP exactly.
 
-    The state is ``(period, energy_1, energy_2, scenario_belief)``. The
+    The state is ``(period, energy_1, ..., energy_n, scenario_belief)``. The
     benchmark enumerates every feasible joint storage action and uses the same
     one-bus operating costs as closed-loop simulation. Complexity grows with
-    the Cartesian product of both energy grids, which is why this class is
-    intentionally limited to two assets and short research cases.
+    the Cartesian product of all energy and action grids, which is why this
+    class is intended only for tiny research cases.
     """
 
     tolerance = 1e-8
@@ -87,8 +87,8 @@ class TwoAssetJointDPBenchmark:
         state_grid_points: int = 9,
         probabilities: dict[str, float] | None = None,
     ):
-        if len(project.storages) != 2:
-            raise ValueError("the joint-DP benchmark requires exactly two storage assets")
+        if not project.storages:
+            raise ValueError("the joint-DP benchmark requires at least one storage asset")
         if not project.scenarios:
             raise ValueError("the joint-DP benchmark requires configured scenarios")
         if state_grid_points < 2:
@@ -108,7 +108,7 @@ class TwoAssetJointDPBenchmark:
 
     @property
     def optimal_expected_cost(self) -> float:
-        return self._value(0, self.initial_state[0], self.initial_state[1], self.initial_belief)
+        return self._value(0, self.initial_state, self.initial_belief)
 
     def evaluate_path(self, realized_scenario_id: str) -> JointDPPathResult:
         scenario_index = next(
@@ -123,7 +123,7 @@ class TwoAssetJointDPBenchmark:
         total_cost = 0.0
         steps: list[JointDPPathStep] = []
         for period in range(self.project.number_of_periods):
-            _, actions = self._decision(period, state[0], state[1], belief)
+            _, actions = self._decision(period, state, belief)
             transition = self._transition(period, state, actions, scenario_index)
             if transition is None:
                 raise RuntimeError("the optimal joint-DP action became infeasible on its realized branch")
@@ -156,46 +156,49 @@ class TwoAssetJointDPBenchmark:
         )
 
     @lru_cache(maxsize=None)
-    def _value(self, period: int, state_0: int, state_1: int, belief: tuple[float, ...]) -> float:
+    def _value(
+        self,
+        period: int,
+        state: tuple[int, ...],
+        belief: tuple[float, ...],
+    ) -> float:
         if period == self.project.number_of_periods:
-            return self._terminal_cost((state_0, state_1))
-        return self._decision(period, state_0, state_1, belief)[0]
+            return self._terminal_cost(state)
+        return self._decision(period, state, belief)[0]
 
     @lru_cache(maxsize=None)
     def _decision(
         self,
         period: int,
-        state_0: int,
-        state_1: int,
+        state: tuple[int, ...],
         belief: tuple[float, ...],
-    ) -> tuple[float, tuple[_Action, _Action]]:
-        state = (state_0, state_1)
+    ) -> tuple[float, tuple[_Action, ...]]:
         best_value = inf
-        best_actions: tuple[_Action, _Action] | None = None
-        for first in self._actions(0, state_0):
-            for second in self._actions(1, state_1):
-                actions = (first, second)
-                value = 0.0
-                feasible = True
-                for scenario_index, probability in enumerate(belief):
-                    if probability <= self.tolerance:
-                        continue
-                    transition = self._transition(period, state, actions, scenario_index)
-                    if transition is None:
-                        feasible = False
-                        break
-                    next_state, period_cost = transition
-                    posterior = self._posterior(period, belief, scenario_index)
-                    continuation = self._value(
-                        period + 1, next_state[0], next_state[1], posterior
-                    )
-                    if continuation == inf:
-                        feasible = False
-                        break
-                    value += probability * (period_cost + continuation)
-                if feasible and value < best_value - self.tolerance:
-                    best_value = value
-                    best_actions = actions
+        best_actions: tuple[_Action, ...] | None = None
+        action_sets = (
+            self._actions(storage_index, state_index)
+            for storage_index, state_index in enumerate(state)
+        )
+        for actions in product(*action_sets):
+            value = 0.0
+            feasible = True
+            for scenario_index, probability in enumerate(belief):
+                if probability <= self.tolerance:
+                    continue
+                transition = self._transition(period, state, actions, scenario_index)
+                if transition is None:
+                    feasible = False
+                    break
+                next_state, period_cost = transition
+                posterior = self._posterior(period, belief, scenario_index)
+                continuation = self._value(period + 1, next_state, posterior)
+                if continuation == inf:
+                    feasible = False
+                    break
+                value += probability * (period_cost + continuation)
+            if feasible and value < best_value - self.tolerance:
+                best_value = value
+                best_actions = actions
         if best_actions is None:
             raise RuntimeError(f"joint-DP benchmark has no feasible action at period {period}")
         return best_value, best_actions
@@ -222,10 +225,10 @@ class TwoAssetJointDPBenchmark:
     def _transition(
         self,
         period: int,
-        state: tuple[int, int],
-        actions: tuple[_Action, _Action],
+        state: tuple[int, ...],
+        actions: tuple[_Action, ...],
         scenario_index: int,
-    ) -> tuple[tuple[int, int], float] | None:
+    ) -> tuple[tuple[int, ...], float] | None:
         scenario = self.scenarios[scenario_index]
         hours = self.project.interval_hours
         next_state: list[int] = []
@@ -296,7 +299,7 @@ class TwoAssetJointDPBenchmark:
             + unserved * self.project.shortage_penalty_per_mwh
             + total_spill * self.project.spill_penalty_per_mwh
         )
-        return (next_state[0], next_state[1]), period_cost
+        return tuple(next_state), period_cost
 
     def _posterior(
         self,
@@ -329,10 +332,13 @@ class TwoAssetJointDPBenchmark:
             if scenario.grid_export_availability
             else self.project.grid_export_availability[period],
         ]
-        values.extend(self._inflow(scenario, index, period) for index in range(2))
+        values.extend(
+            self._inflow(scenario, index, period)
+            for index in range(len(self.storage))
+        )
         return tuple(round(value, 12) for value in values)
 
-    def _terminal_cost(self, state: tuple[int, int]) -> float:
+    def _terminal_cost(self, state: tuple[int, ...]) -> float:
         cost = 0.0
         for index, storage in enumerate(self.storage):
             energy = self.grids[index][state[index]]
@@ -382,7 +388,7 @@ class TwoAssetJointDPBenchmark:
         )
         return values[period]
 
-    def _state_map(self, state: tuple[int, int]) -> dict[str, float]:
+    def _state_map(self, state: tuple[int, ...]) -> dict[str, float]:
         return {
             storage.id: self.grids[index][state[index]]
             for index, storage in enumerate(self.storage)
@@ -390,6 +396,15 @@ class TwoAssetJointDPBenchmark:
 
     def _belief_map(self, belief: tuple[float, ...]) -> dict[str, float]:
         return {scenario.id: belief[index] for index, scenario in enumerate(self.scenarios)}
+
+
+class TwoAssetJointDPBenchmark(MultiAssetJointDPBenchmark):
+    """Backward-compatible exact benchmark restricted to two storage assets."""
+
+    def __init__(self, project: EnergyProject, **kwargs):
+        if len(project.storages) != 2:
+            raise ValueError("the joint-DP benchmark requires exactly two storage assets")
+        super().__init__(project, **kwargs)
 
 
 class NoisyTwoAssetJointDPBenchmark(TwoAssetJointDPBenchmark):
@@ -471,7 +486,7 @@ class NoisyTwoAssetJointDPBenchmark(TwoAssetJointDPBenchmark):
         total_cost = 0.0
         steps: list[JointDPPathStep] = []
         for period, observation in enumerate(observations):
-            _, actions = self._decision(period, state[0], state[1], belief)
+            _, actions = self._decision(period, state, belief)
             transition = self._transition(period, state, actions, scenario_index)
             if transition is None:
                 raise RuntimeError("the optimal noisy joint-DP action became infeasible on its realized branch")
@@ -507,50 +522,48 @@ class NoisyTwoAssetJointDPBenchmark(TwoAssetJointDPBenchmark):
     def _decision(
         self,
         period: int,
-        state_0: int,
-        state_1: int,
+        state: tuple[int, ...],
         belief: tuple[float, ...],
-    ) -> tuple[float, tuple[_Action, _Action]]:
-        state = (state_0, state_1)
+    ) -> tuple[float, tuple[_Action, ...]]:
         best_value = inf
-        best_actions: tuple[_Action, _Action] | None = None
-        for first in self._actions(0, state_0):
-            for second in self._actions(1, state_1):
-                actions = (first, second)
-                value = 0.0
-                feasible = True
-                for scenario_index, scenario_probability in enumerate(belief):
-                    if scenario_probability <= self.tolerance:
-                        continue
-                    transition = self._transition(period, state, actions, scenario_index)
-                    if transition is None:
-                        feasible = False
-                        break
-                    next_state, period_cost = transition
-                    continuation = 0.0
-                    if period + 1 == self.project.number_of_periods:
-                        continuation = self._terminal_cost(next_state)
-                    else:
-                        for observation_probability, observation in self._observation_quadrature(
-                            period, scenario_index
-                        ):
-                            posterior = self._posterior_from_observation(
-                                period, belief, observation
-                            )
-                            future = self._value(
-                                period + 1, next_state[0], next_state[1], posterior
-                            )
-                            if future == inf:
-                                feasible = False
-                                break
-                            continuation += observation_probability * future
-                    if not feasible or continuation == inf:
-                        feasible = False
-                        break
-                    value += scenario_probability * (period_cost + continuation)
-                if feasible and value < best_value - self.tolerance:
-                    best_value = value
-                    best_actions = actions
+        best_actions: tuple[_Action, ...] | None = None
+        action_sets = (
+            self._actions(storage_index, state_index)
+            for storage_index, state_index in enumerate(state)
+        )
+        for actions in product(*action_sets):
+            value = 0.0
+            feasible = True
+            for scenario_index, scenario_probability in enumerate(belief):
+                if scenario_probability <= self.tolerance:
+                    continue
+                transition = self._transition(period, state, actions, scenario_index)
+                if transition is None:
+                    feasible = False
+                    break
+                next_state, period_cost = transition
+                continuation = 0.0
+                if period + 1 == self.project.number_of_periods:
+                    continuation = self._terminal_cost(next_state)
+                else:
+                    for observation_probability, observation in self._observation_quadrature(
+                        period, scenario_index
+                    ):
+                        posterior = self._posterior_from_observation(
+                            period, belief, observation
+                        )
+                        future = self._value(period + 1, next_state, posterior)
+                        if future == inf:
+                            feasible = False
+                            break
+                        continuation += observation_probability * future
+                if not feasible or continuation == inf:
+                    feasible = False
+                    break
+                value += scenario_probability * (period_cost + continuation)
+            if feasible and value < best_value - self.tolerance:
+                best_value = value
+                best_actions = actions
         if best_actions is None:
             raise RuntimeError(f"noisy joint-DP benchmark has no feasible action at period {period}")
         return best_value, best_actions

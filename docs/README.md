@@ -180,9 +180,10 @@ DADP is an approximation: it simplifies the future-value calculation so the
 method can eventually scale to more assets and longer horizons. A small
 reference problem measures the cost of that simplification.
 
-The centralized joint DP keeps both storage energy levels together and checks
-all joint actions. It is limited to two assets and a small energy grid because
-its state space grows rapidly.
+The centralized joint DP keeps all storage energy levels together and checks
+all joint actions. The maintained quality gate uses two assets, while a coarse
+three-asset case is retained as a structural sanity check. Larger exact cases
+are impractical because the joint state and action spaces grow rapidly.
 
 Two reference versions are used:
 
@@ -209,10 +210,25 @@ calibration cases, p95 excess cost is 0.97%; on 30 untouched holdout cases it
 is 0.10%. Median excess is 0% in both samples. Three-seed 12- and 24-period
 scaling checks also pass, with p95 values of 0.47% and 0.24%, respectively.
 
+A separate three-seed, six-period scaling check uses heterogeneous portfolios
+of 3, 5, and 10 assets. DADP has lower mean expected cost than both rolling
+controls at every tested size, and maximum physical residual is 1.30e-14 MWh.
+Training time rises from 1.15 seconds at 3 assets to 3.12 seconds at 10 assets.
+However, cost-to-dual-bound gaps widen from 15.2% to 19.4%, so this is evidence
+of feasible scaling and competitive control—not a near-optimality proof.
+
+In a 24-period follow-up, rolling lookahead is limited to six periods. DADP is
+0.8-1.1% cheaper than fixed-prior stochastic rolling, but differs by less than
+0.07% from stochastic rolling given the same Bayesian updates. Bayesian
+learning therefore explains nearly all of the measured improvement. Bayesian
+rolling is also faster online in the current implementation. DADP needs a test
+with genuinely longer-duration opportunity costs before it can be justified as
+a replacement for rolling control.
+
 These results show that the implementation behaves well on the current
 controlled experiment. The 12- and 24-period results are smoke tests, not
-statistical validation. None of the results prove performance for many assets,
-changing regimes, or real forecast-error distributions. The
+statistical validation. None of the results prove performance across broad
+portfolio samples, changing regimes, or real forecast-error distributions. The
 [Bayesian DADP page](bayesian-dadp-design.md#seeded-out-of-sample-validation-harness)
 owns the detailed validation record.
 
@@ -226,10 +242,10 @@ Bayesian DADP and the centralized dynamic-programming benchmarks are research
 features. They are intentionally kept separate from the base operational
 models and are not yet production claims.
 
-The next structural research task is to test larger storage portfolios while
-broadening the 12- and 24-period samples as benchmark runtime permits.
-Historical data will eventually be needed to estimate and validate the
-observation likelihood.
+The next structural research task is to introduce opportunity costs extending
+beyond the six-period rolling window, then broaden the portfolio/full-day
+samples and tighten the scalable lower-bound certificate. Historical data will
+eventually be needed to estimate and validate the observation likelihood.
 
 ## Glossary
 

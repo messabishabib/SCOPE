@@ -32,7 +32,8 @@ The main points are:
 - small centralized dynamic programs are used only to measure approximation
   error;
 - three- and six-period controlled tests pass, with 12- and 24-period scaling
-  checks; larger portfolios remain research work.
+  checks; a first heterogeneous 3/5/10-asset check is feasible but has loose
+  lower-bound certificates.
 
 Readers interested only in current status can skip to
 [Development roadmap](#development-roadmap). Readers reviewing equations should
@@ -42,13 +43,14 @@ continue with [Model scope](#model-scope) and the formulation sections.
 
 The SCOPE energy module coordinates multiple storage assets connected to a common electricity balance. Each asset has independent energy and power limits, efficiencies, operating costs, initial energy, and terminal requirements. The module supports a deterministic mixed-integer linear program and a finite-scenario stochastic extensive-form model. It also implements receding-horizon execution: the model is solved repeatedly from observed storage states, only the first action is applied, and the portfolio is reoptimized when new information becomes available.
 
-The established stochastic formulation is a stochastic model-predictive controller, but it is not a full multistage stochastic dynamic program. Physical actions are shared across scenarios only during a configurable commitment window; after that window, each scenario has independent recourse with knowledge of its complete trajectory. An experimental Bayesian-DADP strategy now provides a distinct dynamic controller: it precomputes scenario- and asset-specific univariate value approximations, improves deterministic coordination prices by projected dual ascent, recovers averaged primal energy targets, updates finite-scenario beliefs from observations, and executes a scenario-branched nonanticipative one-period MILP with piecewise learned continuation values. Stage-lazy portfolio LP cuts now restore shared scarcity values when a future grid connection binds. Independent three- and six-period calibration and holdout gates pass against a centralized matched-information benchmark, posterior calibration is measured, and energy-grid and observation-quadrature convergence are quantified. Small 12- and 24-period scaling checks also pass; larger portfolios, broader full-day samples, and empirical likelihood estimation remain outstanding.
+The established stochastic formulation is a stochastic model-predictive controller, but it is not a full multistage stochastic dynamic program. Physical actions are shared across scenarios only during a configurable commitment window; after that window, each scenario has independent recourse with knowledge of its complete trajectory. An experimental Bayesian-DADP strategy now provides a distinct dynamic controller: it precomputes scenario- and asset-specific univariate value approximations, improves deterministic coordination prices by projected dual ascent, recovers averaged primal energy targets, updates finite-scenario beliefs from observations, and executes a scenario-branched nonanticipative one-period MILP with piecewise learned continuation values. Stage-lazy portfolio LP cuts now restore shared scarcity values when a future grid connection binds. Independent three- and six-period calibration and holdout gates pass against a centralized matched-information benchmark, posterior calibration is measured, and energy-grid and observation-quadrature convergence are quantified. Small 12- and 24-period checks also pass. A first 3/5/10-asset experiment remains feasible, but a 24-period limited-lookahead test finds DADP economically equivalent to faster Bayesian stochastic rolling. Long-duration scarcity tests, broader samples, tighter scalable bounds, and empirical likelihood estimation remain outstanding.
 
 The operational baseline is now intentionally frozen. The active development
-path is to increase the number and diversity of storage assets while broadening
-the longer-horizon samples, and finally estimate the observation model
-from historical forecast errors. Explicit scenario trees and full SDDP remain
-alternative research directions rather than immediate implementation tasks.
+path is to introduce long-duration opportunity costs extending beyond the
+six-period rolling window, broaden heterogeneous portfolio/full-day samples,
+tighten the scalable optimality certificate, and finally estimate the
+observation model from historical forecast errors. Explicit scenario trees and
+full SDDP remain alternative research directions rather than immediate tasks.
 
 ## Model scope
 
@@ -399,6 +401,10 @@ A centralized two-asset dynamic program now supplies a grid-exact benchmark with
 
 **Longer-horizon milestone implemented and run 16 December 2026:** the harness now accepts a configurable horizon. Cases above three periods preserve the early Bayesian signal, move the stress event to the final period, and insert alternating shared low/high prices to force repeated storage cycling without adding scenario information. On six-period seeds 0-29, median excess cost is 0%, p95 is 0.97%, and maximum physical residual is 8.88e-15 MWh. Untouched seeds 100-129 give 0% median, 0.10% p95, and 3.55e-15 MWh maximum residual. Three-seed 12- and 24-period scaling checks give p95 values of 0.47% and 0.24%. At 24 periods, mean noisy joint-DP training time is 34.5 seconds per case versus 2.1 seconds for DADP. The longer smoke tests do not replace broader full-day sampling.
 
+**Heterogeneous-portfolio milestone implemented and run 16 December 2026:** the exact-observation joint DP is now asset-generic for tiny research cases, while the production two-asset benchmark interfaces remain backward compatible. A three-asset, three-period, 3 by 3 by 3 grid check confirms one centralized action per asset and 27 joint energy states; its coarse discrete objective is not compared directly with continuous DADP. On six-period seeds 0-2, DADP is physically feasible for 3, 5, and 10 heterogeneous assets and has lower mean expected cost than deterministic and stochastic rolling controls at each size. Mean training time is 1.15, 1.44, and 3.12 seconds; maximum physical residual is 1.30e-14 MWh. Expected cost-to-dual-bound gaps are 15.2%, 16.2%, and 19.4%, so the experiment establishes feasible scaling and competitive control but not near-optimality.
+
+**Limited-lookahead comparison implemented and run 16 December 2026:** the scaling harness now supports a rolling-lookahead setting and a Bayesian stochastic-rolling comparator that consumes the same noisy observations and likelihood as DADP. On a 24-period horizon with six-period rolling lookahead, DADP is 0.80%, 0.96%, and 1.13% cheaper than fixed-prior stochastic rolling for 3, 5, and 10 assets. Compared with Bayesian stochastic rolling, however, DADP differs by only -0.028%, +0.038%, and -0.068%. Bayesian learning therefore explains almost all measured improvement; DADP continuation values add no material economic advantage in this sample. DADP is also slower: online solver time is roughly twice Bayesian rolling, in addition to offline training. The next comparison must introduce long-duration scarcity, delayed inflows, or terminal value outside the six-period window rather than merely extending repeated short storage cycles.
+
 ### Deferred benchmark: multistage scenario tree
 
 A true multistage extensive form should represent a filtration of information. Scenarios that share the same observed history must share decisions at the corresponding node. If $h_t(\omega)$ denotes the information history of scenario $\omega$ through stage $t$, then
@@ -438,7 +444,7 @@ Standard SDDP relies on convex stage problems. The current binary charging-mode 
 - use a method designed for integer multistage decisions, with explicit computational benchmarks;
 - adopt a hybrid design in which SDDP calculates long-term continuation values and the current short-term MILP retains detailed binary operation.
 
-The hybrid design is now the experimental research direction. It preserves auditable short-term constraints while augmenting asset-specific DADP values with a coupled approximation of future opportunity cost. Independent calibration and holdout sweeps against a centralized controller with the same noisy information show that the scarcity correction and matched Gaussian likelihood are adequate on the present three- and six-period cases, with smaller 12- and 24-period scaling checks. The next structural step is larger portfolios while broader full-day sampling continues, followed by likelihood estimation from historical forecast residuals. Adaptive forward/backward sampling should be added only if those extensions reveal structural value-function errors.
+The hybrid design remains an experimental research direction. It preserves auditable short-term constraints while augmenting asset-specific DADP values with a coupled approximation of future opportunity cost. Independent calibration and holdout sweeps against a centralized controller with the same noisy information show that the scarcity correction and matched Gaussian likelihood are adequate on the present controlled cases. The first 3/5/10-asset experiment remains feasible, but the 24-period limited-lookahead comparison shows that Bayesian stochastic rolling is economically equivalent and faster for repeated short cycles. The next structural test must introduce opportunity costs extending beyond six periods; broader sampling and tighter scalable bounds should follow only if DADP then creates material value. Likelihood estimation from historical forecast residuals remains necessary. Adaptive cut refinement should be added only if those extensions reveal structural value-function errors.
 
 ### Phase 4 network and market representation
 
@@ -487,6 +493,8 @@ For each upgrade:
 | 2026-12-16 | Bayesian likelihood calibration | Matched Gaussian likelihood variance to the common base-forecast measurement model, added calibrated and deliberately misspecified validation modes, and reported true-scenario probability, Brier score, and log loss | Seeds 0-99: overall p95 0.74%, noiseless p95 0.085%; untouched seeds 100-199: overall p95 0.77%, noiseless p95 0.30%; both mean true-scenario posterior about 97.3% and Brier score about 0.036 |
 | 2026-12-16 | Matched-information noisy benchmark | Added a centralized two-asset DP that integrates informative Gaussian measurements with Gauss-Hermite quadrature, uses the production Bayesian update, and consumes the same realized observation vectors as DADP | Seeds 0-99: overall p95 0.48%, 10%-noise p95 0.71%; untouched seeds 100-199: overall p95 0.54%, 10%-noise p95 0.90%; three-to-five-node expected-cost change at most 0.16% on three representatives; 62 backend tests |
 | 2026-12-16 | Longer-horizon cycling validation | Parameterized the research horizon, moved terminal stress accordingly, added repeated shared low/high price opportunities, horizon strata, CLI control, and regression coverage | Six-period seeds 0-29: median 0%, p95 0.97%; untouched seeds 100-129: median 0%, p95 0.10%; three-seed 12/24-period p95 0.47%/0.24%; 63 backend tests |
+| 2026-12-16 | Heterogeneous portfolio scaling | Generalized the exact-observation joint DP to tiny asset portfolios; added reproducible 3/5/10-asset generation, scaling CLI, rolling-control comparisons, dual-bound gaps, runtime and physical diagnostics | Three-asset 27-state structural sanity; six-period seeds 0-2 feasible through 10 assets; DADP below both rolling controls at each size; 1.30e-14 MWh maximum residual; 15.2-19.4% dual gaps; 65 backend tests |
+| 2026-12-16 | Limited-lookahead Bayesian rolling comparison | Added configurable rolling lookahead and a stochastic rolling comparator using the same Bayesian observations, likelihood and posterior sequence as DADP | 24 periods, six-period lookahead, seeds 0-2: DADP within 0.07% of Bayesian rolling for 3/5/10 assets and slower online; Bayesian updating, not DADP continuation, explains almost all improvement over fixed-prior rolling; 65 backend tests |
 
 ## Implementation map
 
@@ -500,6 +508,7 @@ For each upgrade:
 | Stochastic constraints and nonanticipativity | [`backend/app/modules/energy_storage/optimization/stochastic/constraints.py`](../backend/app/modules/energy_storage/optimization/stochastic/constraints.py) |
 | Bayesian DADP policy and value approximation | [`backend/app/modules/energy_storage/optimization/dadp/`](../backend/app/modules/energy_storage/optimization/dadp/) |
 | Centralized exact and noisy-information benchmarks | [`backend/app/modules/energy_storage/optimization/benchmarks/`](../backend/app/modules/energy_storage/optimization/benchmarks/) |
+| Portfolio scaling harness and CLI | [`backend/app/modules/energy_storage/optimization/benchmarks/portfolio_scaling.py`](../backend/app/modules/energy_storage/optimization/benchmarks/portfolio_scaling.py) |
 | Rolling-horizon preparation | [`backend/app/modules/energy_storage/services/runs.py`](../backend/app/modules/energy_storage/services/runs.py) |
 | Closed-loop simulation | [`backend/app/modules/energy_storage/services/simulation.py`](../backend/app/modules/energy_storage/services/simulation.py) |
 | Mathematical contract summary | [`backend/app/modules/energy_storage/MODEL.md`](../backend/app/modules/energy_storage/MODEL.md) |

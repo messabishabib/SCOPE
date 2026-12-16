@@ -2,6 +2,15 @@ import json
 
 import pytest
 
+from app.modules.energy_storage.optimization.benchmarks.joint_dp import (
+    MultiAssetJointDPBenchmark,
+)
+from app.modules.energy_storage.optimization.benchmarks.portfolio_scaling import (
+    BAYESIAN_STOCHASTIC_ROLLING,
+    PortfolioScalingSettings,
+    generate_portfolio_scaling_cases,
+    run_portfolio_scaling,
+)
 from app.modules.energy_storage.optimization.benchmarks.validation import (
     DADP_COORDINATED,
     DADP_ZERO_COORDINATION,
@@ -12,6 +21,65 @@ from app.modules.energy_storage.optimization.benchmarks.validation import (
     run_benchmark_convergence,
     run_validation,
 )
+
+
+def test_three_asset_joint_dp_and_portfolio_case_are_asset_generic():
+    case = generate_portfolio_scaling_cases(
+        [0], asset_counts=[3], horizon_periods=3
+    )[0]
+
+    assert len(case.project.storages) == 3
+    assert case.parameters["storage_count"] == 3
+    base_terminal_demand = generate_validation_cases([0])[0].project.demand_mwh[-1]
+    assert case.project.demand_mwh[-1] > base_terminal_demand
+
+    benchmark = MultiAssetJointDPBenchmark(
+        case.project, state_grid_points=3
+    )
+    path = benchmark.evaluate_path("normal")
+
+    assert len(path.final_energy_mwh_by_storage) == 3
+    assert all(len(step.actions) == 3 for step in path.steps)
+    assert benchmark.optimal_expected_cost < float("inf")
+
+
+def test_portfolio_scaling_reports_feasibility_and_labels_dual_bound_gap():
+    case = generate_portfolio_scaling_cases(
+        [0], asset_counts=[3], horizon_periods=3
+    )[0]
+    report = run_portfolio_scaling([case], PortfolioScalingSettings(
+        asset_counts=(3,),
+        horizon_periods=3,
+        dadp_state_grid_points=5,
+        dadp_action_grid_points=3,
+        coordination_iterations=2,
+        rolling_lookahead_periods=2,
+        include_operational_baselines=True,
+    ))
+
+    assert report.exact_sanity is not None
+    assert report.exact_sanity.joint_energy_state_count == 27
+    assert len(report.path_results) == 8
+    dadp_rows = [
+        row for row in report.path_results if row.policy == DADP_COORDINATED
+    ]
+    assert all(row.dual_lower_bound_eur is not None for row in dadp_rows)
+    assert all(
+        row.cost_to_dual_bound_gap_percent is not None
+        for row in dadp_rows
+    )
+    bayesian_rolling_rows = [
+        row for row in report.path_results
+        if row.policy == BAYESIAN_STOCHASTIC_ROLLING
+    ]
+    assert len(bayesian_rolling_rows) == 2
+    assert all(
+        row.final_true_scenario_probability is not None
+        for row in bayesian_rolling_rows
+    )
+    assert max(
+        row.maximum_physical_residual_mwh for row in report.path_results
+    ) <= 1e-8
 
 
 def test_seeded_validation_cases_are_reproducible():
