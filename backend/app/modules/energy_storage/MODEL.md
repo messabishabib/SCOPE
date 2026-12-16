@@ -1,6 +1,17 @@
 # Multi-Asset Energy-Storage Dispatch Model
 
+> **Classification:** Model reference / implemented energy equations
+>
+> **Parent:** [SCOPE documentation](../../../../docs/README.md)
+>
+> **Source of truth for:** equations, units, code-field mappings, and
+> implemented modelling assumptions
+
 This document is the mathematical contract for the first energy module. Code names match the formulation names so that future modifications can be reviewed equation by equation.
+
+This is a reference document, not the recommended introduction. Start with the
+[SCOPE documentation home](../../../../docs/README.md) for a plain-language
+overview.
 
 ## Scope and assumptions
 

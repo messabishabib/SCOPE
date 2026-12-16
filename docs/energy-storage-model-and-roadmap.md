@@ -10,6 +10,19 @@ date-format: "D MMMM YYYY"
 **Audience:** developers, model reviewers, energy-system analysts, and future contributors  
 **Purpose:** define the implemented mathematical model, explain how it is solved and validated, and establish a controlled path toward a multistage dynamic model.
 
+> **Classification:** Scientific development / status and plans
+>
+> **Parent:** [SCOPE documentation](README.md)
+>
+> **Source of truth for:** model review, current limitations, scientific
+> milestones, deferred work, and change history
+
+## How to read this document
+
+If you are new to SCOPE, read the [documentation home](README.md) first. This
+document is the detailed scientific reference for the stable energy model and
+its planned upgrades.
+
 ## Abstract
 
 The SCOPE energy module coordinates multiple storage assets connected to a common electricity balance. Each asset has independent energy and power limits, efficiencies, operating costs, initial energy, and terminal requirements. The module supports a deterministic mixed-integer linear program and a finite-scenario stochastic extensive-form model. It also implements receding-horizon execution: the model is solved repeatedly from observed storage states, only the first action is applied, and the portfolio is reoptimized when new information becomes available.
@@ -221,7 +234,7 @@ $$
 
 Spillage is scenario-dependent recourse: it is chosen after the corresponding inflow realization and is not constrained by the charge/discharge nonanticipativity window. The upper bound prevents the model from discarding previously stored energy under the label of spill. A configurable nonnegative penalty, `spill_penalty_per_mwh`, discourages avoidable spill and makes its economic effect explicit. Its default value is small (0.01 currency/MWh), so it primarily breaks ties without overstating the cost of unavoidable overflow.
 
-The energy module currently optimizes expected cost only. It does not yet expose conditional value at risk, expected-shortfall constraints, or worst-case energy objectives analogous to the risk modes in the capacity-planning module.
+The energy module currently optimizes expected cost only. It does not yet expose conditional value at risk, expected-shortfall constraints, or worst-case energy objectives analogous to the modes demonstrated by the prototype capacity-planning module.
 
 ### Nonanticipativity
 
