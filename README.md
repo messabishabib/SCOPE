@@ -145,9 +145,11 @@ Stable energy capabilities include:
 - rolling execution, closed-loop simulation, persisted runs, and CSV export.
 
 Bayesian DADP is an experimental research controller. It passes the present
-two-asset, three-period calibration and holdout tests against a centralized
-benchmark receiving the same information. Longer horizons, larger portfolios,
-and likelihood estimation from real forecast errors are not yet validated.
+two-asset three- and six-period calibration and holdout tests against a
+centralized benchmark receiving the same information. Twelve- and 24-period
+cycling cases also pass small scaling checks. Larger portfolios, broader
+full-day samples, and likelihood estimation from real forecast errors are not
+yet validated.
 
 Full iterative SDDP, Excel import/export, authentication, and production-grade
 distributed jobs are not implemented.
@@ -155,8 +157,8 @@ distributed jobs are not implemented.
 ## Roadmap
 
 The operational MILP baseline is frozen so the active research can focus on
-dynamic programming. The immediate next step is longer-horizon Bayesian-DADP
-validation, followed by larger storage portfolios. The
+dynamic programming. After the first longer-horizon validation milestone, the
+next structural step is larger storage portfolios. The
 [scientific roadmap](docs/energy-storage-model-and-roadmap.md#development-roadmap)
 records the detailed sequence.
 
@@ -166,6 +168,7 @@ The maintained 100-case research gate is:
 cd backend
 python scripts/validate_bayesian_dadp.py `
   --seed-count 100 `
+  --horizon-periods 3 `
   --skip-zero-coordination `
   --skip-operational-baselines `
   --benchmark-quadrature-points 5

@@ -276,8 +276,12 @@ intervals, path-level median and 95th-percentile excess cost, offline and online
 runtime, physical residuals and limit violations, coordination residuals, dual
 bounds, posterior true-scenario probability, Brier score, log loss, and
 summaries stratified by grid regime, demand/capacity ratio, observation noise,
-and stress prior. The default generator matches the filter width to injected
-measurement noise; `--misspecified-beliefs` is a separate robustness test.
+stress prior, and horizon. The default generator matches the filter width to
+injected measurement noise; `--misspecified-beliefs` is a separate robustness
+test. `--horizon-periods` moves the stress event to the final period and, for
+horizons above three, inserts alternating shared low/high price opportunities.
+This forces repeated storage cycling without revealing additional scenario
+information.
 
 On seeds 0-99, the matched-information overall path 95th-percentile excess is
 0.48%; the 0%, 5%, and 10% noise strata have p95 values of 0.085%, 0.49%, and
@@ -290,6 +294,13 @@ expected-cost changes of 0.39%, 0.11%, and 0% on derated, rated, and unlimited
 representatives. On three 10%-noise representatives, changing Gaussian
 quadrature from three to five nodes changes expected benchmark cost by at most
 0.16% and does not change their realized path actions.
+
+For the cycling six-period extension, seeds 0-29 give 0% median and 0.97% p95
+excess cost; untouched seeds 100-129 give 0% median and 0.10% p95. Maximum
+physical residuals are 8.88e-15 and 3.55e-15 MWh. Three-seed scaling checks at
+12 and 24 periods give p95 values of 0.47% and 0.24%. At 24 periods, mean noisy
+joint-DP training time is 34.5 seconds per case versus 2.1 seconds for DADP.
+The 12- and 24-period samples are smoke tests, not statistical gates.
 
 ## Closed-loop simulation
 

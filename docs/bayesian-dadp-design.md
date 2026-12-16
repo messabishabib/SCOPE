@@ -255,9 +255,9 @@ problem.
 
 ## Seeded out-of-sample validation harness
 
-`optimization/benchmarks/validation.py` generates reproducible three-period,
-two-asset cases and evaluates every policy on the same realized paths. The
-generator varies future demand relative to combined storage capacity,
+`optimization/benchmarks/validation.py` generates reproducible configurable-
+horizon, two-asset cases and evaluates every policy on the same realized paths.
+The generator varies future demand relative to combined storage capacity,
 charge/discharge efficiencies, stress prior probability, stress-price
 severity, grid capacity and derating, and additive observation noise. By
 default the Bayesian likelihood width matches the injected noise; a separate
@@ -279,6 +279,13 @@ probability, Brier score, and posterior log loss. The acceptance gate applies
 the 2% median and 5% 95th-percentile targets to every DADP path using the
 centralized reference with matching information: deterministic joint DP on
 noiseless paths and Gaussian-quadrature joint DP on noisy paths.
+
+The default horizon remains three periods for backward compatibility. Set
+`--horizon-periods` to move the stress event farther into the future. Horizons
+above three insert alternating shared low/high price opportunities between the
+initial Bayesian signal and terminal stress event. Those common prices force
+repeated storage cycling without adding scenario information or extra
+observation branches to the noisy joint DP.
 
 Run the maintained 100-case gate from `backend/`:
 
@@ -305,8 +312,33 @@ controller and should not be interpreted as DADP approximation error.
 On noisy representative seeds 2, 5, and 8, increasing quadrature from three to
 five nodes changes optimal expected benchmark cost by 0.08% to 0.16% and leaves
 the realized path costs unchanged. The five-node result is therefore maintained
-for this three-period experiment; longer horizons and richer observation sets
-need a new convergence audit.
+for the controlled experiment; richer observation sets still need a separate
+convergence audit.
+
+The first longer-horizon milestone uses the same fixed settings on independent
+six-period samples. Seeds 0-29 give 0% median and 0.97% p95 excess cost, while
+untouched seeds 100-129 give 0% median and 0.10% p95. Maximum physical
+residuals are 8.88e-15 and 3.55e-15 MWh. Three-seed scaling checks at 12 and 24
+periods give p95 values of 0.47% and 0.24%; these are smoke tests, not broad
+statistical claims. At 24 periods, noisy joint-DP training averages 34.5
+seconds per case, compared with 2.1 seconds for DADP training.
+
+One small calibration stratum deserves caution: the 5% stress-prior group has
+only eight paths and a 13.49% within-stratum p95. The corresponding 16-path
+holdout stratum has 0% p95. This conflicting small-sample tail is not visible in
+the overall gate and should be monitored in broader six-period samples rather
+than interpreted as either a confirmed failure or a resolved issue.
+
+Run the six-period calibration sample with:
+
+```powershell
+python scripts/validate_bayesian_dadp.py `
+  --seed-count 30 `
+  --horizon-periods 6 `
+  --skip-zero-coordination `
+  --skip-operational-baselines `
+  --benchmark-quadrature-points 5
+```
 
 Run the untouched holdout with `--seed-start 100 --seed-count 100`. Use
 `--misspecified-beliefs` to measure sensitivity to an incorrectly configured
@@ -346,10 +378,11 @@ for acceptance rather than treating this discretization advantage as an error.
 9. Improve the coordination/value approximation for binding-grid scarcity and rerun a larger calibrated sweep.
 10. Align likelihood and measurement-noise scales, report posterior calibration, and verify on untouched holdout seeds.
 11. Add a centralized noisy-observation benchmark using the same likelihood and realized measurements as DADP.
+12. Parameterize the controlled horizon, add repeated cycling opportunities, and verify independent six-period calibration and holdout samples plus 12/24-period scaling cases.
 
-Steps 1-11 are implemented and covered by automated regression tests. The
+Steps 1-12 are implemented and covered by automated regression tests. The
 calibration and holdout gates and representative energy-grid and quadrature
 audits pass, but the prototype should not be presented as production DADP until
-longer horizons, larger portfolios, and empirically estimated likelihoods are
-tested. Adaptive cut refinement remains a candidate for structural errors
-found in those extensions.
+larger portfolios, broader full-day samples, and empirically estimated
+likelihoods are tested. Adaptive cut refinement remains a candidate for
+structural errors found in those extensions.

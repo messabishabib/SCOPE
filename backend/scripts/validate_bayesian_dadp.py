@@ -27,6 +27,10 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--seed-start", type=int, default=0)
     parser.add_argument("--seed-count", type=int, default=6)
+    parser.add_argument(
+        "--horizon-periods", type=int, default=3,
+        help="Validation horizon; the controlled benchmark requires at least 3 periods.",
+    )
     parser.add_argument("--benchmark-grid-points", type=int, default=9)
     parser.add_argument(
         "--benchmark-quadrature-points", type=int, choices=(1, 3, 5), default=5,
@@ -61,6 +65,8 @@ def main() -> int:
     args = parse_args()
     if args.seed_count < 1:
         raise SystemExit("--seed-count must be at least one")
+    if args.horizon_periods < 3:
+        raise SystemExit("--horizon-periods must be at least three")
     seeds = args.seeds or list(range(args.seed_start, args.seed_start + args.seed_count))
     settings = ValidationSettings(
         benchmark_state_grid_points=args.benchmark_grid_points,
@@ -74,7 +80,9 @@ def main() -> int:
     )
     report = run_validation(
         generate_validation_cases(
-            seeds, calibrated_beliefs=not args.misspecified_beliefs
+            seeds,
+            calibrated_beliefs=not args.misspecified_beliefs,
+            horizon_periods=args.horizon_periods,
         ),
         settings,
     )
@@ -86,7 +94,10 @@ def main() -> int:
     if args.convergence_grids:
         convergence_seeds = args.convergence_seeds or [seeds[0]]
         convergence = run_benchmark_convergence(
-            generate_validation_cases(convergence_seeds), args.convergence_grids
+            generate_validation_cases(
+                convergence_seeds, horizon_periods=args.horizon_periods
+            ),
+            args.convergence_grids,
         )
         if args.convergence_json:
             convergence.write_json(args.convergence_json)

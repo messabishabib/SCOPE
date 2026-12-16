@@ -33,6 +33,33 @@ def test_seeded_validation_cases_are_reproducible():
     assert unlimited.project.scenarios[1].grid_import_availability == []
 
 
+def test_validation_case_supports_a_longer_controlled_horizon():
+    case = generate_validation_cases([11], horizon_periods=6)[0]
+
+    assert case.case_id == "seed-11-h6"
+    assert case.parameters["horizon_periods"] == 6
+    assert case.project.number_of_periods == 6
+    assert len(case.project.demand_mwh) == 6
+    assert len(case.project.grid_import_price_per_mwh) == 6
+    assert case.project.demand_mwh[-1] == case.parameters["future_demand_mwh"]
+    assert case.project.grid_import_price_per_mwh[1] == (
+        case.parameters["second_period_price_per_mwh"]
+    )
+    assert case.project.grid_import_price_per_mwh[2] == (
+        case.parameters["intermediate_high_price_per_mwh"]
+    )
+    assert case.project.grid_import_price_per_mwh[3] == (
+        case.parameters["second_period_price_per_mwh"]
+    )
+    assert case.project.scenarios[1].demand_multiplier[0] > 1
+    assert case.project.scenarios[1].demand_multiplier[1:] == [1.0] * 5
+    assert case.project.scenarios[1].price_multiplier[-1] > 1
+    assert case.project.scenarios[1].price_multiplier[:-1] == [1.0] * 5
+
+    with pytest.raises(ValueError, match="at least three"):
+        generate_validation_cases([11], horizon_periods=2)
+
+
 def test_research_harness_compares_dadp_with_exact_paths_and_exports(tmp_path):
     case = generate_validation_cases([0])[0]
     report = run_validation([case], ValidationSettings(
@@ -66,6 +93,7 @@ def test_research_harness_compares_dadp_with_exact_paths_and_exports(tmp_path):
     assert {item.dimension for item in report.stratum_summaries} == {
         "demand_to_storage_ratio",
         "grid_regime",
+        "horizon_periods",
         "observation_noise_std_fraction",
         "stress_probability",
     }

@@ -195,17 +195,23 @@ reported as DADP approximation error.
 
 ## Current research result
 
-The maintained experiment contains two assets, two persistent scenarios, and
-three decision periods. Across 100 calibration cases and 100 untouched holdout
-cases:
+The maintained experiment contains two assets and two persistent scenarios.
+Across 100 three-period calibration cases and 100 untouched holdout cases:
 
 - the median DADP excess cost is 0%;
 - the 95th-percentile excess is 0.48% on calibration and 0.54% on holdout;
 - with 10% observation noise, the corresponding values are 0.71% and 0.90%;
 - physical balance residuals remain at numerical round-off scale.
 
-These results show that the implementation behaves well on the current small
-experiment. They do not prove performance for long horizons, many assets,
+A longer-horizon extension adds repeated shared low/high price opportunities
+between the initial signal and terminal stress event. On 30 six-period
+calibration cases, p95 excess cost is 0.97%; on 30 untouched holdout cases it
+is 0.10%. Median excess is 0% in both samples. Three-seed 12- and 24-period
+scaling checks also pass, with p95 values of 0.47% and 0.24%, respectively.
+
+These results show that the implementation behaves well on the current
+controlled experiment. The 12- and 24-period results are smoke tests, not
+statistical validation. None of the results prove performance for many assets,
 changing regimes, or real forecast-error distributions. The
 [Bayesian DADP page](bayesian-dadp-design.md#seeded-out-of-sample-validation-harness)
 owns the detailed validation record.
@@ -220,9 +226,10 @@ Bayesian DADP and the centralized dynamic-programming benchmarks are research
 features. They are intentionally kept separate from the base operational
 models and are not yet production claims.
 
-The next research task is to test longer horizons, followed by larger storage
-portfolios. Historical data will eventually be needed to estimate and validate
-the observation likelihood.
+The next structural research task is to test larger storage portfolios while
+broadening the 12- and 24-period samples as benchmark runtime permits.
+Historical data will eventually be needed to estimate and validate the
+observation likelihood.
 
 ## Glossary
 

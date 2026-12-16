@@ -235,6 +235,7 @@ def generate_validation_cases(
     seeds: Iterable[int] = range(6),
     *,
     calibrated_beliefs: bool = True,
+    horizon_periods: int = 3,
 ) -> tuple[ValidationCase, ...]:
     """Create reproducible finite-grid benchmark cases from discrete parameters.
 
@@ -242,6 +243,9 @@ def generate_validation_cases(
     to generate measurements. Set ``calibrated_beliefs=False`` to retain a
     deliberately misspecified likelihood-width stress test.
     """
+    if horizon_periods < 3:
+        raise ValueError("horizon_periods must be at least three")
+
     cases = []
     for seed in seeds:
         rng = random.Random(seed)
@@ -263,8 +267,10 @@ def generate_validation_cases(
             if calibrated_beliefs
             else sampled_belief_std
         )
+        case_id = f"seed-{seed}-h{horizon_periods}"
         project = _validation_project(
-            case_id=f"seed-{seed}",
+            case_id=case_id,
+            horizon_periods=horizon_periods,
             future_demand=future_demand,
             reservoir_efficiency=reservoir_efficiency,
             battery_efficiency=battery_efficiency,
@@ -276,6 +282,10 @@ def generate_validation_cases(
             second_period_price=second_period_price,
         )
         parameters: dict[str, float | int | str | None] = {
+            "horizon_periods": horizon_periods,
+            "intermediate_high_price_per_mwh": max(
+                35.0, second_period_price + 10.0
+            ),
             "future_demand_mwh": future_demand,
             "combined_storage_capacity_mwh": 12.0,
             "reservoir_efficiency": reservoir_efficiency,
@@ -293,7 +303,7 @@ def generate_validation_cases(
             ),
         }
         cases.append(ValidationCase(
-            case_id=f"seed-{seed}",
+            case_id=case_id,
             seed=seed,
             project=project,
             parameters=parameters,
@@ -478,6 +488,7 @@ def run_benchmark_convergence(
 def _validation_project(
     *,
     case_id: str,
+    horizon_periods: int,
     future_demand: float,
     reservoir_efficiency: float,
     battery_efficiency: float,
@@ -488,11 +499,23 @@ def _validation_project(
     leading_indicator: float,
     second_period_price: float,
 ) -> EnergyProject:
-    periods = 3
+    periods = horizon_periods
+    demand = [5.0] * periods
+    demand[-1] = future_demand
+    import_prices = [20.0] * periods
+    intermediate_high_price = max(35.0, second_period_price + 10.0)
+    for period in range(1, periods - 1):
+        import_prices[period] = (
+            second_period_price if period % 2 else intermediate_high_price
+        )
+    stress_demand_multiplier = [1.0] * periods
+    stress_demand_multiplier[0] = leading_indicator
+    stress_price_multiplier_profile = [1.0] * periods
+    stress_price_multiplier_profile[-1] = stress_price_multiplier
     stress_availability = (
         None
         if grid_import_capacity is None
-        else [1.0, 1.0, stress_grid_availability]
+        else [1.0] * (periods - 1) + [stress_grid_availability]
     )
     return EnergyProject(
         id=f"dadp-validation-{case_id}",
@@ -525,9 +548,9 @@ def _validation_project(
                 variable_discharge_cost_per_mwh=1.0,
             ),
         ],
-        demand_mwh=[5.0, 5.0, future_demand],
+        demand_mwh=demand,
         renewable_generation_mwh=[0.0] * periods,
-        grid_import_price_per_mwh=[20.0, second_period_price, 20.0],
+        grid_import_price_per_mwh=import_prices,
         grid_export_price_per_mwh=[0.0] * periods,
         grid_import_capacity_mw=grid_import_capacity,
         grid_export_capacity_mw=0.0,
@@ -543,9 +566,9 @@ def _validation_project(
             ),
             EnergyScenario(
                 id="stress", name="Stress", probability=stress_probability,
-                demand_multiplier=[leading_indicator, 1.0, 1.0],
+                demand_multiplier=stress_demand_multiplier,
                 renewable_multiplier=[1.0] * periods,
-                price_multiplier=[1.0, 1.0, stress_price_multiplier],
+                price_multiplier=stress_price_multiplier_profile,
                 grid_export_availability=[1.0] * periods,
                 natural_inflow_mwh=[0.0] * periods,
                 **(
@@ -614,6 +637,7 @@ def _case_strata(case: ValidationCase) -> dict[str, str]:
         / float(case.parameters["combined_storage_capacity_mwh"])
     )
     return {
+        "horizon_periods": str(case.project.number_of_periods),
         "grid_regime": grid_regime,
         "demand_to_storage_ratio": f"{ratio:.3f}",
         "observation_noise_std_fraction": (
