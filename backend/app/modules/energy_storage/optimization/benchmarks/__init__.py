@@ -7,9 +7,21 @@ from .joint_dp import (
     NoisyTwoAssetJointDPBenchmark,
     TwoAssetJointDPBenchmark,
 )
+from .dadp_robustness import (
+    DADPRobustnessAggregate,
+    DADPRobustnessExperiment,
+    DADPRobustnessResult,
+    FIRST_BATCH_EXPERIMENTS,
+    FULL_EXPERIMENTS,
+    aggregate_dadp_robustness,
+    robustness_to_dict,
+    run_dadp_robustness,
+)
 from .portfolio_scaling import (
     PortfolioScalingReport,
     PortfolioScalingSettings,
+    combine_portfolio_scaling_reports,
+    generate_long_duration_scarcity_cases,
     generate_portfolio_scaling_cases,
     run_portfolio_scaling,
 )
@@ -32,6 +44,11 @@ __all__ = [
     "AcceptanceAssessment",
     "BenchmarkConvergencePoint",
     "BenchmarkConvergenceReport",
+    "DADPRobustnessExperiment",
+    "DADPRobustnessAggregate",
+    "DADPRobustnessResult",
+    "FIRST_BATCH_EXPERIMENTS",
+    "FULL_EXPERIMENTS",
     "JointDPPathResult",
     "JointDPObservation",
     "MultiAssetJointDPBenchmark",
@@ -45,9 +62,14 @@ __all__ = [
     "ValidationCase",
     "ValidationReport",
     "ValidationSettings",
+    "aggregate_dadp_robustness",
+    "combine_portfolio_scaling_reports",
     "generate_validation_cases",
+    "generate_long_duration_scarcity_cases",
     "generate_portfolio_scaling_cases",
     "run_benchmark_convergence",
+    "run_dadp_robustness",
+    "robustness_to_dict",
     "run_validation",
     "run_portfolio_scaling",
 ]

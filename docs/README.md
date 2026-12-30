@@ -225,6 +225,52 @@ rolling is also faster online in the current implementation. DADP needs a test
 with genuinely longer-duration opportunity costs before it can be justified as
 a replacement for rolling control.
 
+That test now uses a 48-period horizon and a slow 36 MWh reservoir. A sustained
+grid derating starts at period 36, outside the six-period rolling window. Across
+three noisy observation seeds, DADP stores 24.66 MWh on the stress path before
+rolling can see the event, eliminates shortage, and reduces expected cost by
+46.87% relative to Bayesian rolling. The experiment also corrected local DP
+transitions for assets whose hourly power movement is smaller than one energy-
+grid step. This is strong controlled evidence for long-duration continuation
+value, but not yet broad statistical validation.
+
+A seeds 0-9 sensitivity sweep varies one assumption at a time. Mean DADP savings
+are 28.20% with a milder grid derating, 22.52% with a 10% stress prior, and
+46.21% when signals are weaker and observation noise doubles. Worst-seed savings
+remain above 21%, and DADP eliminates expected shortage to numerical tolerance
+in every condition. This supports the long-horizon mechanism across the sampled
+observation noise paths.
+
+A separate three-seed boundary test doubles Bayesian rolling lookahead from six
+to 12 periods. Rolling expected shortage improves from 8.02 to 5.00 MWh, but
+DADP still costs 35.43% less on average (95% Student-t interval 30.23-40.62%;
+worst seed 33.01%) and passes every acceptance condition. The longer window
+reduces, but does not eliminate, the value of preparing the slow reservoir.
+
+The long-duration design has also been scaled proportionally to 5 and 10
+assets, preserving demand, grid, storage-energy, and storage-power ratios.
+Across seeds 0-2, DADP saves 46.93% and 46.39%, respectively, versus matched
+Bayesian rolling. At 10 assets it reduces expected shortage from 26.87 to 0.35
+MWh; the mean finite-grid dual gap is 2.03% and maximum physical residual is
+3.55e-15 MWh. This supports the mechanism at larger portfolio sizes, but remains
+a controlled three-seed result.
+
+A fixed heterogeneous version varies individual asset sizes by +/-25%,
+efficiencies by +/-3 percentage points, and operating costs by +/-30%, while
+preserving aggregate storage energy and power. Across seeds 0-9, DADP mean
+savings are 42.40% at 5 assets and 43.04% at 10; worst-seed savings are 39.61%
+and 40.66%. Expected shortage falls from 12.83 to 0.97 MWh and from 25.80 to
+1.61 MWh. Physical residuals remain below 3.56e-15 MWh. The result is only a
+partial pass under the original pathwise gap criterion: maximum pathwise dual
+gaps reach 41.60% and 39.85%.
+
+The opt-in adaptive-cut variant later passed a separate 5% probability-weighted
+cost-to-bound criterion in all 20 heterogeneous holdout cases on seeds 200-209.
+Mean gaps are 2.50% for 5 assets and 1.74% for 10; the worst is 4.71%.
+This criterion is not the same as the earlier pathwise gap. An experimental
+solver-reuse option reduced runtime but failed the 5% criterion on one of six
+cases, and remains disabled by default.
+
 These results show that the implementation behaves well on the current
 controlled experiment. The 12- and 24-period results are smoke tests, not
 statistical validation. None of the results prove performance across broad
@@ -242,10 +288,8 @@ Bayesian DADP and the centralized dynamic-programming benchmarks are research
 features. They are intentionally kept separate from the base operational
 models and are not yet production claims.
 
-The next structural research task is to introduce opportunity costs extending
-beyond the six-period rolling window, then broaden the portfolio/full-day
-samples and tighten the scalable lower-bound certificate. Historical data will
-eventually be needed to estimate and validate the observation likelihood.
+The next research task is to evaluate 15-minute historical market and system
+data, including negative prices and likelihood estimation from forecast errors.
 
 ## Glossary
 

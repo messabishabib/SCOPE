@@ -7,7 +7,7 @@
 > **Source of truth for:** the Bayesian DADP algorithm, benchmark methodology,
 > validation commands, and measured results
 
-**Status:** experimental research implementation, 11 December 2026
+**Status:** experimental research implementation, 28 December 2026
 **Purpose:** replace repeated long look-ahead solves with learned storage continuation values while retaining SCOPE's coordinated short-term MILP.
 
 New readers should begin with the
@@ -66,6 +66,15 @@ points per asset; the final value functions retain their separately configured,
 usually finer, state grid. The best dual objective is recorded as a scenario
 lower bound.
 
+The research harness also exposes an opt-in `polyak` coordination method. It
+uses the best feasible recovered trajectory as an upper estimate and limits
+the ordinary diminishing step by half of the current primal-dual gap divided
+by the squared balance residual. The ordinary `subgradient` method remains the
+default. A focused heterogeneous test improved the 5-asset seed-0 expected gap
+from 5.88% to 1.23%, but the 10-asset seed-0 result remained essentially
+unchanged at 6.69%. Polyak coordination is therefore a diagnostic research
+option, not a validated replacement.
+
 ## Portfolio scarcity cuts
 
 The separable functions can miss a shared future grid bottleneck. For each
@@ -88,6 +97,39 @@ online model minimizes the maximum of these cuts, which retains the coupled
 marginal value of stored energy when future import capacity binds. Cuts are
 generated lazily for stage $t+1$ and cached, so a one-period API decision does
 not solve recourse relaxations for the entire horizon.
+
+An opt-in adaptive variant adds cuts at the current portfolio energy and at
+the lower and upper portfolio states reachable in one period. These extra cuts
+are generated for the active scenario and stage but are not cached, so one
+evaluated path cannot influence a later path through evaluation order. The
+base cuts and their alignment remain unchanged.
+
+The full heterogeneous seeds 0–9 sweep passed the 5% probability-weighted
+cost-to-dual-bound gate in all 20 cases with adaptive cuts. Mean gaps were
+1.48% for five assets and 1.94% for ten, with a 3.57% worst case and a maximum
+physical residual of $1.41\times10^{-13}$ MWh. This sweep reused the seeds
+that informed development of the cuts. An independent holdout on seeds
+200–209 passed the same gate in all 20 cases, with mean gaps of 2.50% and
+1.74% for five and ten assets, respectively; the worst case was 4.71%.
+Adaptive mean expected costs were EUR 14,815 and EUR 29,410, compared with
+EUR 26,866 and EUR 53,837 for six-period Bayesian rolling. Adaptive cuts
+remain opt-in.
+
+Portfolio reports record complete online path wall time as well as solver
+time and offline training. Wall time includes lazily generated base cuts and
+adaptive cuts. Base cuts are cached across scenario paths within each trained
+policy, so path timings should be interpreted with the evaluation order in mind.
+
+An experimental `--reuse-recourse-solver` option retains one relaxed model
+while evaluating multiple cut reference states. On seeds 200, 202, and 205,
+mean online path time fell from approximately 102 to 22 seconds with five
+assets, and from 294 to 64 seconds with ten. However, the reused solver can
+choose different duals at degenerate solutions and thereby change the policy:
+for ten assets on seed 205 the gap increased from 1.06% to 5.61% and expected
+shortage from 0.022 to 1.340 MWh. Five of six cases passed the 5% gate. Reuse
+is disabled by default and has not passed validation as a replacement for the
+original cut generation. These seeds were used to assess the optimization and
+are no longer an independent holdout for it.
 
 This is a first DADP/SDDP hybrid, not a complete SDDP algorithm: it has no
 iterative forward/backward sampling proof, and its cuts come from the convex
@@ -416,6 +458,209 @@ such as seasonal water value, long-duration storage, delayed inflows, or termina
 scarcity outside the rolling window. Without such a mechanism, Bayesian rolling
 is currently the simpler controller with equivalent economic performance.
 
+### Long-duration scarcity beyond the rolling window
+
+The next controlled experiment uses 48 periods and three heterogeneous assets:
+a 36 MWh reservoir limited to 1.5 MW charging, a 12 MWh medium-duration store,
+and a 6 MWh battery. In the stress scenario, the grid is derated from 10 MW to
+3 MW for periods 36-47. Four noisy demand signals gradually identify that
+scenario. With a six-period lookahead, rolling control first sees the derating
+at period 31—too late to fill the slow reservoir.
+
+The experiment exposed and corrected an important grid approximation error.
+When an asset's one-period reachable energy change was smaller than one global
+energy-grid step, the local DP previously had no nonzero charge candidate. The
+transition generator now retains global grid points but also adds the exact
+minimum and maximum reachable next states. A regression test covers the slow
+reservoir case.
+
+Across noisy observation seeds 0-2:
+
+| Policy | Mean expected cost | Expected unserved energy | Energy stored before scarcity is visible |
+|---|---:|---:|---:|
+| Bayesian DADP | EUR 8,748.58 | approximately 0 MWh | 7.40 MWh |
+| Bayesian stochastic rolling | EUR 16,467.80 | 8.02 MWh | 0 MWh |
+| Fixed-prior stochastic rolling | EUR 16,584.98 | 8.10 MWh | 0 MWh |
+| Deterministic rolling | EUR 19,148.40 | 10.80 MWh | 0 MWh |
+
+The energy column is probability-weighted across normal and stress paths. On
+the realized stress paths, DADP stores 24.66 MWh on average before the event
+enters the rolling window and eliminates shortage to numerical tolerance.
+DADP reduces expected cost by 46.87% relative to Bayesian rolling. Both adaptive
+policies finish with about 99.998% mean probability on the realized scenario,
+so the difference comes from long-horizon continuation value rather than an
+information advantage. Mean DADP training time is 9.25 seconds and cumulative
+online solve time is 2.66 seconds per path, versus 2.45 seconds for Bayesian
+rolling. The stress-path finite-grid dual gap averages 2.90%, and maximum
+physical residual is 8.88e-16 MWh.
+
+Run the controlled sample with:
+
+```powershell
+python scripts/validate_bayesian_dadp_portfolio.py `
+  --case-design long-duration-scarcity `
+  --seeds 0 1 2 `
+  --rolling-lookahead-periods 6 `
+  --json ..\work\long-duration-scarcity-seeds0-2.json `
+  --csv ..\work\long-duration-scarcity-seeds0-2.csv
+```
+
+This establishes the intended use case for DADP: it can carry a scarcity value
+from outside the online optimization window into current storage decisions.
+It remains a controlled three-seed result, not evidence for arbitrary seasonal
+systems or forecast-error distributions.
+
+### Replicated long-duration sensitivity sweep
+
+The long-duration generator now exposes scarcity duration and severity, stress
+prior, signal strength, observation noise, and reservoir capacity and power as
+explicit parameters. The pre-registered gate requires at least 5% median saving,
+no seed more than 1% worse than Bayesian rolling, no additional expected
+shortage, physical residual at most 1e-8 MWh, and finite-grid dual gap at most
+5%.
+
+The one-at-a-time variants use noisy observation seeds 0-9 and the maintained
+17 by 9 grids. Intervals are two-sided 95% Student-t intervals across seeds:
+
+| Variant | Mean DADP / rolling cost | Mean saving (95% CI) | Worst-seed saving | DADP / rolling unserved energy | Gate |
+|---|---:|---:|---:|---:|---|
+| Milder derating: 45% grid availability | EUR 8,708.76 / EUR 12,129.43 | 28.20% (27.89-28.51%) | 27.58% | 0 / 3.55 MWh | Pass |
+| Lower stress prior: 10% | EUR 8,676.24 / EUR 11,199.27 | 22.52% (22.00-23.04%) | 21.26% | 0 / 2.62 MWh | Pass |
+| Weaker signal and doubled noise | EUR 8,912.72 / EUR 16,568.68 | 46.21% (46.2071-46.2078%) | 46.2067% | 0 / 8.10 MWh | Pass |
+
+Across all variants, maximum physical residual is 2.93e-15 MWh. Maximum
+finite-grid dual gaps are 0.43%, 0.29%, and 2.96%, respectively. Bayesian
+rolling stores no energy before scarcity becomes visible; DADP does. Every
+variant passes every gate, strengthening the mechanism claim across the sampled
+observation noise paths. This still does not establish performance for arbitrary
+physical parameters or historically observed forecast errors.
+
+### Twelve-period rolling-lookahead boundary
+
+A separate boundary test on seeds 0-2 doubles Bayesian rolling lookahead from
+six to 12 periods while leaving the 48-period case unchanged:
+
+| Policy | Mean expected cost | Mean expected unserved energy | Mean online time per path | Mean offline training time |
+|---|---:|---:|---:|---:|
+| DADP | EUR 8,748.58 | approximately 0 MWh | 2.20 s | 6.94 s |
+| Bayesian rolling, 12-period lookahead | EUR 13,557.71 | 5.00 MWh | 3.47 s | none |
+
+DADP saves 35.43% on average, with a two-sided 95% Student-t interval of
+30.23-40.62% and a worst-seed saving of 33.01%. Maximum physical residual is
+8.88e-16 MWh and maximum finite-grid dual gap is 0.88%, so every acceptance
+condition passes. Compared with the six-period result, rolling shortage falls
+from 8.02 to 5.00 MWh and the DADP advantage falls from 46.87% to 35.43%.
+Longer lookahead therefore helps rolling control, but 12 periods still do not
+provide enough advance time to charge the slow reservoir fully.
+
+The earlier stopped combined run reflected the total cost of executing several
+experiments serially; it was not evidence that the 12-period comparator itself
+had pathological runtime. This three-seed screen is a controlled boundary test,
+not a broad runtime or production-performance claim.
+
+Reproduce the boundary test with:
+
+```powershell
+python scripts/validate_bayesian_dadp_robustness.py `
+  --preset full `
+  --experiments lookahead_12 `
+  --seeds 0 1 2 `
+  --checkpoint-dir ..\work\dadp-lookahead12-checkpoints `
+  --json ..\work\dadp-lookahead12-seeds0-2.json `
+  --csv ..\work\dadp-lookahead12-seeds0-2.csv
+```
+
+### Long-duration portfolio scaling
+
+The maintained scarcity design can now be generated with 3, 5, or 10 assets.
+For larger portfolios, each of the reservoir, medium-duration, and battery
+archetypes is split into multiple assets. Aggregate demand, grid capacity,
+storage energy, and charge/discharge power all scale by `asset_count / 3`, so
+larger cases do not receive free storage capacity.
+
+Across observation seeds 0-2 with six-period Bayesian rolling lookahead:
+
+| Assets | Mean DADP / rolling cost | DADP saving | DADP / rolling expected shortage | Mean dual gap | Mean DADP training | Mean DADP / rolling online time |
+|---:|---:|---:|---:|---:|---:|---:|
+| 5 | EUR 14,635.61 / EUR 27,576.22 | 46.93% | 0.056 / 13.50 MWh | 1.25% | 10.11 s | 2.98 / 2.59 s per path |
+| 10 | EUR 29,499.71 / EUR 55,022.50 | 46.39% | 0.35 / 26.87 MWh | 2.03% | 23.54 s | 5.79 / 4.57 s per path |
+
+Maximum physical residual is 1.78e-15 MWh at 5 assets and 3.55e-15 MWh at 10
+assets. The economic advantage remains close to the three-asset result, while
+training and online time rise approximately with portfolio size. The small
+nonzero DADP shortage also grows with scale, so this is evidence that the
+mechanism survives decomposition—not a proof of exact optimality or arbitrary
+portfolio scalability.
+
+Reproduce an individual size with:
+
+```powershell
+python scripts/validate_bayesian_dadp_portfolio.py `
+  --case-design long-duration-scarcity `
+  --asset-counts 10 `
+  --seeds 0 1 2 `
+  --rolling-lookahead-periods 6 `
+  --skip-fixed-rolling-baselines `
+  --json ..\work\long-duration-scarcity-a10-seeds0-2.json `
+  --csv ..\work\long-duration-scarcity-a10-seeds0-2.csv
+```
+
+### Heterogeneous portfolio robustness
+
+The proportional split is not the final robustness claim. A harder fixed
+portfolio varies asset sizes by +/-25%, charge and discharge efficiencies by
++/-3 percentage points, and variable operating costs by +/-30% within each
+storage archetype. Size factors are centered, so aggregate energy capacity and
+charge/discharge power remain identical to the proportional 5- and 10-asset
+cases. Only the internal allocation and economics change.
+
+The checkpointed seeds 0-9 sweep gives:
+
+| Assets | Mean DADP / rolling cost | Mean / worst DADP saving | DADP / rolling expected shortage | Mean / maximum pathwise dual gap | Physical residual | Outcome |
+|---:|---:|---:|---:|---:|---:|---|
+| 5 | EUR 15,508.27 / EUR 26,923.95 | 42.40% / 39.61% | 0.97 / 12.83 MWh | 7.23% / 41.60% | 1.78e-15 MWh | Partial pass |
+| 10 | EUR 30,747.82 / EUR 53,998.57 | 43.04% / 40.66% | 1.61 / 25.80 MWh | 6.31% / 39.85% | 3.55e-15 MWh | Partial pass |
+
+The practical policy result generalizes: every sampled seed retains a material
+cost advantage, shortage is much lower, and physical feasibility remains at
+numerical tolerance. The optimality certificate does not generalize. The
+existing gate requires a maximum finite-grid dual gap of at most 5%, whereas
+some stress-scenario paths now approach 40%. This does not show that DADP is
+poor; it shows that the current decomposed lower bound becomes too weak under
+heterogeneity to quantify proximity to the unknown optimum.
+
+The sweep was run in independent workers after checkpointing the first seeds.
+Runtime values from this batch are therefore not used for comparison. Every
+case has a signature-validated atomic checkpoint, and a final resume-only pass
+verified all 20 checkpoints before building the aggregate report.
+
+Reproduce or resume with:
+
+```powershell
+python scripts/validate_bayesian_dadp_portfolio.py `
+  --case-design long-duration-scarcity `
+  --heterogeneous-assets `
+  --asset-counts 5 10 `
+  --seeds 0 1 2 3 4 5 6 7 8 9 `
+  --rolling-lookahead-periods 6 `
+  --skip-fixed-rolling-baselines `
+  --checkpoint-dir ..\work\dadp-heterogeneous-scaling-checkpoints `
+  --json ..\work\long-duration-heterogeneous-a5-a10-seeds0-9.json `
+  --csv ..\work\long-duration-heterogeneous-a5-a10-seeds0-9.csv
+```
+
+Run an individual, checkpointed screen with:
+
+```powershell
+python scripts/validate_bayesian_dadp_robustness.py `
+  --preset first-batch `
+  --experiments mild_scarcity low_stress_prior weak_signal `
+  --seeds 0 1 2 3 4 5 6 7 8 9 `
+  --checkpoint-dir ..\work\dadp-robustness-multiseed-checkpoints `
+  --json ..\work\dadp-robustness-seeds0-9.json `
+  --csv ..\work\dadp-robustness-seeds0-9.csv
+```
+
 Run the six-period calibration sample with:
 
 ```powershell
@@ -468,8 +713,9 @@ for acceptance rather than treating this discretization advantage as an error.
 12. Parameterize the controlled horizon, add repeated cycling opportunities, and verify independent six-period calibration and holdout samples plus 12/24-period scaling cases.
 13. Generalize the tiny exact-observation benchmark to small portfolios and run heterogeneous 3/5/10-asset feasibility, runtime, control-policy, and dual-bound checks.
 14. Compare DADP with fixed-prior and Bayesian stochastic rolling over 24 periods using a six-period rolling lookahead and common observations.
+15. Add a 48-period long-duration scarcity case, correct sub-grid reachable actions, and verify that DADP prepares before scarcity enters the six-period rolling window.
 
-Steps 1-14 are implemented and covered by automated regression tests. The
+Steps 1-15 are implemented and covered by automated regression tests. The
 calibration and holdout gates and representative energy-grid and quadrature
 audits pass, but the prototype should not be presented as production DADP until
 broader portfolio samples, full-day cases, tighter scalable certificates, and

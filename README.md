@@ -158,6 +158,44 @@ than 0.07% from a stochastic rolling controller given the same Bayesian updates.
 The current evidence therefore supports Bayesian learning, but does not yet
 show a material economic advantage for DADP continuation values.
 
+A targeted 48-period long-duration case does show that advantage. With scarcity
+outside the six-period rolling window, DADP prepares a slow reservoir early,
+eliminates expected shortage to numerical tolerance, and costs 46.87% less than
+Bayesian stochastic rolling across three noisy observation seeds. This remains
+a controlled research result rather than a production claim.
+
+A seeds 0-9 sensitivity sweep also passes every pre-registered gate. Mean DADP
+savings are 28.20% under milder scarcity, 22.52% with only a 10% stress prior,
+and 46.21% with weaker signals and doubled observation noise. Worst-seed savings
+remain 27.58%, 21.26%, and 46.21%, respectively, while DADP reduces expected
+shortage to numerical tolerance. The separate 12-period-lookahead boundary test
+also passes on seeds 0-2: DADP costs EUR 8,748.58 versus EUR 13,557.71 for
+Bayesian rolling, a 35.43% saving, while expected rolling shortage falls from
+8.02 to 5.00 MWh. Doubling the online window helps rolling control, but does
+not remove the value of preparing the slow reservoir before scarcity is visible.
+
+The same 48-period design now scales proportionally to 5 and 10 assets while
+preserving demand, grid, storage-energy, and storage-power ratios. Across seeds
+0-2, DADP saves 46.93% at 5 assets and 46.39% at 10 assets relative to matched
+Bayesian rolling. At 10 assets it reduces expected shortage from 26.87 to 0.35
+MWh, with a 2.03% mean finite-grid dual gap and negligible physical residual.
+
+A harder heterogeneous seeds 0-9 sweep varies individual asset size,
+efficiency, and operating cost while preserving aggregate energy and power.
+DADP retains 42.40% mean saving at 5 assets and 43.04% at 10; worst-seed
+savings remain 39.61% and 40.66%. It also reduces expected shortage from
+12.83 to 0.97 MWh and from 25.80 to 1.61 MWh. However, maximum pathwise
+finite-grid dual gaps widen to 41.60% and 39.85%, so the economic and
+feasibility checks pass but the original pathwise 5% gap criterion fails.
+
+An opt-in adaptive-cut variant was subsequently tested on heterogeneous seeds
+200-209. All 20 cases pass a 5% probability-weighted cost-to-dual-bound gap
+criterion; mean gaps are 2.50% for 5 assets and 1.74% for 10. This is a
+controlled synthetic holdout, not validation on operational data. Experimental
+solver reuse is faster, but one of six cases exceeded the 5% criterion, so it
+remains disabled by default. See the [DADP design](docs/bayesian-dadp-design.md)
+for the results, runtime limitations, and the distinction between gap measures.
+
 Full iterative SDDP, Excel import/export, authentication, and production-grade
 distributed jobs are not implemented.
 
@@ -165,9 +203,11 @@ distributed jobs are not implemented.
 
 The operational MILP baseline is frozen so the active research can focus on
 dynamic programming. After the first longer-horizon and heterogeneous-
-portfolio checks, the next step is a long-duration scarcity case whose economic
-effects extend beyond the six-period rolling window, followed by broader
-sampling and a tighter scalable optimality certificate. The
+portfolio checks, a controlled long-duration scarcity case now demonstrates
+value beyond the six-period rolling window, including a controlled 5/10-asset
+replication. The next step is to support historical market data and test
+15-minute operation, including negative prices and realistic observation
+timing. The
 [scientific roadmap](docs/energy-storage-model-and-roadmap.md#development-roadmap)
 records the detailed sequence.
 

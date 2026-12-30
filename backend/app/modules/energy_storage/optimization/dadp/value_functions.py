@@ -14,7 +14,11 @@ import numpy as np
 
 from ...schemas import EnergyProject, StorageAsset
 from .coordination import learn_coordination
-from .scarcity_cuts import PortfolioValueCut, train_portfolio_cuts
+from .scarcity_cuts import (
+    PortfolioValueCut,
+    train_portfolio_cuts,
+    train_portfolio_reference_cuts,
+)
 
 
 @dataclass(frozen=True)
@@ -52,9 +56,16 @@ class DADPValueLibrary:
     state_grid_points: int
     action_grid_points: int
     coordination_iterations: int
+    coordination_method: str
+    coordination_selected_window: tuple[int, int] | None
+    adaptive_portfolio_cuts: bool
+    reuse_recourse_solver: bool
 
     def portfolio_cuts(
-        self, project: EnergyProject, stage: int
+        self,
+        project: EnergyProject,
+        stage: int,
+        reference_energies_mwh: dict[str, float] | None = None,
     ) -> dict[str, list[dict[str, object]]] | None:
         if (
             len(project.storages) > 1
@@ -80,13 +91,62 @@ class DADPValueLibrary:
                                 )
                             },
                             stages=(stage,),
+                            reuse_recourse=self.reuse_recourse_solver,
                         )
                     )
         cuts = {
-            scenario_id: [cut.as_model_data() for cut in stages.get(stage, ())]
+            scenario_id: list(stages.get(stage, ()))
             for scenario_id, stages in self.portfolio_cuts_by_scenario_and_stage.items()
         }
-        return cuts if any(cuts.values()) else None
+        if self.adaptive_portfolio_cuts and reference_energies_mwh is not None:
+            for scenario in project.scenarios:
+                base_cuts = cuts.get(scenario.id, [])
+                if not base_cuts:
+                    continue
+                period = stage - 1
+                reachable_lower = {}
+                reachable_upper = {}
+                for storage_index, storage in enumerate(project.storages):
+                    inflows = scenario.natural_inflow_mwh_by_storage.get(
+                        storage.id,
+                        scenario.natural_inflow_mwh
+                        if storage_index == 0
+                        else [0.0] * project.number_of_periods,
+                    )
+                    current = reference_energies_mwh[storage.id]
+                    inflow = inflows[period]
+                    reachable_lower[storage.id] = max(
+                        storage.minimum_energy_mwh,
+                        current
+                        - storage.maximum_discharge_power_mw
+                        * project.interval_hours
+                        / storage.discharge_efficiency,
+                    )
+                    reachable_upper[storage.id] = min(
+                        storage.energy_capacity_mwh,
+                        current
+                        + inflow
+                        + storage.charge_efficiency
+                        * storage.maximum_charge_power_mw
+                        * project.interval_hours,
+                    )
+                cuts[scenario.id].extend(train_portfolio_reference_cuts(
+                    project,
+                    scenario,
+                    stage,
+                    (
+                        reference_energies_mwh,
+                        reachable_lower,
+                        reachable_upper,
+                    ),
+                    base_cuts[0].alignment_offset_eur,
+                    _reuse=self.reuse_recourse_solver,
+                ))
+        model_cuts = {
+            scenario_id: [cut.as_model_data() for cut in scenario_cuts]
+            for scenario_id, scenario_cuts in cuts.items()
+        }
+        return model_cuts if any(model_cuts.values()) else None
 
     def continuation_values(
         self,
@@ -159,6 +219,9 @@ def train_value_library(
     state_grid_points: int = 21,
     action_grid_points: int = 11,
     coordination_iterations: int = 80,
+    coordination_method: str = "subgradient",
+    adaptive_portfolio_cuts: bool = False,
+    reuse_recourse_solver: bool = False,
 ) -> DADPValueLibrary:
     """Compute independent asset value functions for every scenario.
 
@@ -174,9 +237,11 @@ def train_value_library(
     lower_bounds: dict[str, float] = {}
     residuals: dict[str, float] = {}
     portfolio_cuts: dict[str, dict[int, tuple[PortfolioValueCut, ...]]] = {}
-    for scenario in project.scenarios:
-        if len(project.storages) > 1 and coordination_iterations > 0:
-            coordination = learn_coordination(
+    coordination_by_scenario = {}
+    selected_window = None
+    if len(project.storages) > 1 and coordination_iterations > 0:
+        coordination_by_scenario = {
+            scenario.id: learn_coordination(
                 project,
                 scenario,
                 # Dual learning needs a stable allocation signal rather than
@@ -185,11 +250,26 @@ def train_value_library(
                 state_grid_points=min(state_grid_points, 9),
                 action_grid_points=min(action_grid_points, 9),
                 iterations=coordination_iterations,
+                method=coordination_method,
             )
-            price_process = coordination.prices
-            targets[scenario.id] = coordination.target_energy_by_stage
+            for scenario in project.scenarios
+        }
+        # Checkpoints are retained for offline calibration experiments. Keep
+        # the original half-run average operational until a selector is shown
+        # to generalize on data separate from final validation.
+        selected_candidate = -1
+        representative = next(iter(coordination_by_scenario.values()))
+        selected = representative.candidates[selected_candidate]
+        selected_window = (selected.start_iteration, selected.iteration)
+
+    for scenario in project.scenarios:
+        if len(project.storages) > 1 and coordination_iterations > 0:
+            coordination = coordination_by_scenario[scenario.id]
+            candidate = coordination.candidates[selected_candidate]
+            price_process = candidate.prices
+            targets[scenario.id] = candidate.target_energy_by_stage
             lower_bounds[scenario.id] = coordination.dual_lower_bound
-            residuals[scenario.id] = coordination.maximum_balance_residual_mwh
+            residuals[scenario.id] = candidate.maximum_balance_residual_mwh
         else:
             price_process = [
                 project.grid_import_price_per_mwh[t] * scenario.price_multiplier[t]
@@ -208,6 +288,10 @@ def train_value_library(
     return DADPValueLibrary(
         functions, prices, targets, lower_bounds, residuals, portfolio_cuts,
         state_grid_points, action_grid_points, coordination_iterations,
+        coordination_method,
+        selected_window,
+        adaptive_portfolio_cuts,
+        reuse_recourse_solver,
     )
 
 
@@ -242,7 +326,37 @@ def _train_asset(
         for state_index, energy in enumerate(grid):
             best = float("inf")
             available_energy = energy + inflows[t]
-            for next_energy in candidate_next_states:
+            minimum_reachable = max(
+                storage.minimum_energy_mwh,
+                available_energy
+                - storage.maximum_discharge_power_mw
+                * hours
+                / storage.discharge_efficiency
+                - inflows[t],
+            )
+            maximum_reachable = min(
+                storage.energy_capacity_mwh,
+                available_energy
+                + storage.charge_efficiency
+                * storage.maximum_charge_power_mw
+                * hours,
+            )
+            reachable_candidates = candidate_next_states[
+                (candidate_next_states >= minimum_reachable - 1e-9)
+                & (candidate_next_states <= maximum_reachable + 1e-9)
+            ]
+            local_candidates = np.unique(np.concatenate((
+                reachable_candidates,
+                np.asarray([
+                    minimum_reachable,
+                    maximum_reachable,
+                    min(
+                        max(available_energy, minimum_reachable),
+                        maximum_reachable,
+                    )
+                ]),
+            )))
+            for next_energy in local_candidates:
                 charge = discharge = spill = 0.0
                 if next_energy >= available_energy:
                     charge = (next_energy - available_energy) / storage.charge_efficiency / hours

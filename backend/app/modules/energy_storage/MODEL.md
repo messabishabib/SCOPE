@@ -223,6 +223,21 @@ is averaged to recover per-asset energy targets, resolving linear-subproblem
 indifference and limiting double-counted future service. Diagnostics expose the
 learned price process, scenario dual lower bounds, averaged balance residuals,
 and targets. `dadp_coordination_iterations=0` retains the original baseline.
+Research validation can also select an adaptive Polyak-capped step. It improved
+one difficult 5-asset case but did not improve the corresponding 10-asset case,
+so projected subgradient coordination remains the operational default.
+An opt-in adaptive scarcity-cut mode supplements the cached portfolio cuts at
+each decision with cuts at the current energy and the one-period reachable
+lower and upper energy states. All 20 heterogeneous 5- and 10-asset cases on
+seeds 0–9 passed the 5% probability-weighted cost-to-dual-bound criterion. The
+same criterion passed in all 20 cases on holdout seeds 200–209. This mode
+remains disabled by default. Experimental recourse-solver reuse also remains
+disabled: it changes LP dual tie-breaking and one of six screened cases failed
+the 5% criterion.
+Local transitions include global energy-grid points and the exact reachable
+minimum and maximum next states. This allows a low-power, long-duration asset
+to move even when its hourly energy change is smaller than one global grid
+step.
 Stronger coordination approximations and statistical upper bounds remain
 research milestones. See `docs/bayesian-dadp-design.md` for the algorithm
 contract and validation sequence.

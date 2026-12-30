@@ -26,6 +26,9 @@ class BayesianDADPPolicy:
         state_grid_points: int = 21,
         action_grid_points: int = 11,
         coordination_iterations: int = 80,
+        coordination_method: str = "subgradient",
+        adaptive_portfolio_cuts: bool = False,
+        reuse_recourse_solver: bool = False,
         observation_std_fraction: float = 0.10,
     ) -> "BayesianDADPPolicy":
         return cls(
@@ -35,6 +38,9 @@ class BayesianDADPPolicy:
                 state_grid_points=state_grid_points,
                 action_grid_points=action_grid_points,
                 coordination_iterations=coordination_iterations,
+                coordination_method=coordination_method,
+                adaptive_portfolio_cuts=adaptive_portfolio_cuts,
+                reuse_recourse_solver=reuse_recourse_solver,
             ),
             probabilities=normalized_probabilities(project, probabilities),
             observation_std_fraction=observation_std_fraction,
@@ -54,7 +60,7 @@ class BayesianDADPPolicy:
         )
         continuation_curves_by_scenario = self.values.continuation_curves(period + 1)
         portfolio_cuts_by_scenario = self.values.portfolio_cuts(
-            self.project, period + 1
+            self.project, period + 1, current_energies_mwh
         )
         continuation_targets = self.values.continuation_targets(
             period + 1, self.probabilities
@@ -145,6 +151,14 @@ class BayesianDADPPolicy:
             "dadp_state_grid_points": self.values.state_grid_points,
             "dadp_action_grid_points": self.values.action_grid_points,
             "dadp_coordination_iterations": self.values.coordination_iterations,
+            "dadp_coordination_method": self.values.coordination_method,
+            "dadp_adaptive_portfolio_cuts": self.values.adaptive_portfolio_cuts,
+            "dadp_reuse_recourse_solver": self.values.reuse_recourse_solver,
+            "dadp_coordination_selected_window": (
+                list(self.values.coordination_selected_window)
+                if self.values.coordination_selected_window is not None
+                else None
+            ),
             "dadp_coordination_grid_points": min(self.values.state_grid_points, 9),
             "coordination_price_process": "projected dual ascent with ergodic primal recovery",
             "scenario_coordination_prices": self.values.coordination_prices,
@@ -191,6 +205,9 @@ def solve(
     state_grid_points: int = 21,
     action_grid_points: int = 11,
     coordination_iterations: int = 80,
+    coordination_method: str = "subgradient",
+    adaptive_portfolio_cuts: bool = False,
+    reuse_recourse_solver: bool = False,
     observation_std_fraction: float = 0.10,
 ) -> EnergyOptimizationResult:
     policy = BayesianDADPPolicy.train(
@@ -199,6 +216,9 @@ def solve(
         state_grid_points=state_grid_points,
         action_grid_points=action_grid_points,
         coordination_iterations=coordination_iterations,
+        coordination_method=coordination_method,
+        adaptive_portfolio_cuts=adaptive_portfolio_cuts,
+        reuse_recourse_solver=reuse_recourse_solver,
         observation_std_fraction=observation_std_fraction,
     )
     return policy.solve_period(period, current_energies_mwh, time_limit_seconds=time_limit_seconds)

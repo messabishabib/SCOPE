@@ -24,6 +24,7 @@ class PortfolioValueCut:
     intercept_eur: float
     coefficient_eur_per_mwh_by_storage: dict[str, float]
     reference_energy_mwh_by_storage: dict[str, float]
+    alignment_offset_eur: float = 0.0
 
     def as_model_data(self) -> dict[str, object]:
         return {
@@ -40,6 +41,8 @@ def train_portfolio_cuts(
     target_energy_by_stage: dict[str, list[float]],
     base_anchor_cost_by_stage: dict[int, float],
     stages: Iterable[int] | None = None,
+    *,
+    reuse_recourse: bool = False,
 ) -> dict[int, tuple[PortfolioValueCut, ...]]:
     """Build a small set of LP recourse cuts for each nonterminal stage.
 
@@ -59,7 +62,14 @@ def train_portfolio_cuts(
         anchor = {
             storage.id: storage.energy_capacity_mwh for storage in project.storages
         }
-        anchor_value, _ = _solve_relaxed_recourse(project, scenario, stage, anchor)
+        recourse = (
+            _RelaxedRecourseSolver(project, scenario, stage, anchor)
+            if reuse_recourse else None
+        )
+        anchor_value, _ = (
+            recourse.solve(anchor) if recourse is not None
+            else _solve_relaxed_recourse(project, scenario, stage, anchor)
+        )
         offset = base_anchor_cost_by_stage[stage] - anchor_value
         target = {
             storage.id: target_energy_by_stage[storage.id][stage]
@@ -122,22 +132,49 @@ def train_portfolio_cuts(
                 anchor,
             )
         )
-        cuts = []
-        for reference in references:
-            recourse_value, coefficients = _solve_relaxed_recourse(
-                project, scenario, stage, reference
-            )
-            intercept = recourse_value + offset - sum(
-                coefficients[storage_id] * energy
-                for storage_id, energy in reference.items()
-            )
-            cuts.append(PortfolioValueCut(
-                intercept_eur=float(intercept),
-                coefficient_eur_per_mwh_by_storage=coefficients,
-                reference_energy_mwh_by_storage=dict(reference),
-            ))
-        cuts_by_stage[stage] = tuple(cuts)
+        cuts_by_stage[stage] = train_portfolio_reference_cuts(
+            project, scenario, stage, references, offset,
+            _recourse=recourse, _reuse=reuse_recourse,
+        )
     return cuts_by_stage
+
+
+def train_portfolio_reference_cuts(
+    project: EnergyProject,
+    scenario: EnergyScenario,
+    stage: int,
+    references: Iterable[dict[str, float]],
+    alignment_offset_eur: float,
+    *,
+    _recourse: _RelaxedRecourseSolver | None = None,
+    _reuse: bool = True,
+) -> tuple[PortfolioValueCut, ...]:
+    """Build aligned cuts at explicit states without regenerating the base set."""
+    cuts = []
+    unique_references = _unique_states(tuple(references))
+    if not unique_references:
+        return ()
+    recourse = _recourse
+    if _reuse and recourse is None:
+        recourse = _RelaxedRecourseSolver(
+            project, scenario, stage, unique_references[0]
+        )
+    for reference in unique_references:
+        recourse_value, coefficients = (
+            recourse.solve(reference) if recourse is not None
+            else _solve_relaxed_recourse(project, scenario, stage, reference)
+        )
+        intercept = recourse_value + alignment_offset_eur - sum(
+            coefficients[storage_id] * energy
+            for storage_id, energy in reference.items()
+        )
+        cuts.append(PortfolioValueCut(
+            intercept_eur=float(intercept),
+            coefficient_eur_per_mwh_by_storage=coefficients,
+            reference_energy_mwh_by_storage=dict(reference),
+            alignment_offset_eur=float(alignment_offset_eur),
+        ))
+    return tuple(cuts)
 
 
 def _solve_relaxed_recourse(
@@ -146,28 +183,46 @@ def _solve_relaxed_recourse(
     stage: int,
     initial_energy_mwh_by_storage: dict[str, float],
 ) -> tuple[float, dict[str, float]]:
-    window = _remaining_project(
+    return _RelaxedRecourseSolver(
         project, scenario, stage, initial_energy_mwh_by_storage
-    )
-    model, _, _ = build_model(window, commitment_periods=1)
-    model.dual = Suffix(direction=Suffix.IMPORT)
-    TransformationFactory("core.relax_integer_vars").apply_to(model)
-    optimizer = SolverFactory("appsi_highs")
-    if not optimizer.available(exception_flag=False):
-        raise RuntimeError(
-            "HiGHS is unavailable. Install highspy from backend requirements."
+    ).solve(initial_energy_mwh_by_storage)
+
+
+class _RelaxedRecourseSolver:
+    """Reuse a stage's LP and solver while changing its initial-energy bounds."""
+
+    def __init__(self, project, scenario, stage, initial_energy_mwh_by_storage):
+        window = _remaining_project(
+            project, scenario, stage, initial_energy_mwh_by_storage
         )
-    outcome = optimizer.solve(model)
-    if outcome.solver.termination_condition != TerminationCondition.optimal:
-        raise RuntimeError(
-            "portfolio scarcity-cut relaxation did not solve to optimality"
-        )
-    scenario_id = scenario.id
-    coefficients = {
-        storage.id: float(model.dual[model.initial_storage[scenario_id, storage.id]])
-        for storage in project.storages
-    }
-    return float(value(model.minimize_expected_total_system_cost)), coefficients
+        self.model, _, _ = build_model(window, commitment_periods=1)
+        self.model.dual = Suffix(direction=Suffix.IMPORT)
+        TransformationFactory("core.relax_integer_vars").apply_to(self.model)
+        self.optimizer = SolverFactory("appsi_highs")
+        if not self.optimizer.available(exception_flag=False):
+            raise RuntimeError(
+                "HiGHS is unavailable. Install highspy from backend requirements."
+            )
+        self.scenario_id = scenario.id
+        self.storage_ids = tuple(storage.id for storage in project.storages)
+
+    def solve(self, initial_energy_mwh_by_storage):
+        model = self.model
+        for storage_id in self.storage_ids:
+            model.initial_storage[self.scenario_id, storage_id].set_value(
+                model.stored_energy_mwh[self.scenario_id, storage_id, 0]
+                == initial_energy_mwh_by_storage[storage_id]
+            )
+        outcome = self.optimizer.solve(model)
+        if outcome.solver.termination_condition != TerminationCondition.optimal:
+            raise RuntimeError(
+                "portfolio scarcity-cut relaxation did not solve to optimality"
+            )
+        coefficients = {
+            storage_id: float(model.dual[model.initial_storage[self.scenario_id, storage_id]])
+            for storage_id in self.storage_ids
+        }
+        return float(value(model.minimize_expected_total_system_cost)), coefficients
 
 
 def _remaining_project(
